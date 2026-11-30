@@ -33,6 +33,7 @@ import { ServiceStore } from '../../admin/models/ServiceStore.js';
 import { SetPrice } from '../../admin/models/SetPrice.js';
 import { applyDriverWalletAdjustment } from '../../driver/services/walletService.js';
 import { emitToDriver } from '../../services/dispatchService.js';
+import { creditUserWalletForRazorpayPayment } from '../../services/walletTopupReconcileService.js';
 import { sendPushNotificationToEntities } from '../../services/pushNotificationService.js';
 import { buildRentalTrackingSnapshot, updateUserRentalTracking } from '../../services/rentalTrackingService.js';
 import { listDriverServiceLocations } from '../../driver/services/serviceLocationService.js';
@@ -2521,33 +2522,16 @@ const verifyAndApplyUserRazorpayWalletTopup = async ({
 
   const amount = Math.round(amountPaise) / 100;
 
-  await ensureUserWallet(effectiveUserId);
-
-  const alreadyCredited = await UserWallet.findOne({
+  // Shared with the background reconcile, which credits top-ups whose app never
+  // came back to verify (common with UPI apps); the claim inside stops the two
+  // from crediting the same payment twice.
+  await creditUserWalletForRazorpayPayment({
     userId: effectiveUserId,
-    'transactions.providerPaymentId': normalizedPaymentId,
-  })
-    .select('_id')
-    .lean();
-
-  if (!alreadyCredited) {
-    const tx = {
-      kind: 'credit',
-      amount,
-      title: 'Wallet Refilled',
-      provider: 'razorpay',
-      providerOrderId: normalizedOrderId,
-      providerPaymentId: normalizedPaymentId,
-    };
-
-    await UserWallet.updateOne(
-      { userId: effectiveUserId },
-      {
-        $inc: { balance: amount },
-        $push: { transactions: { $each: [tx], $slice: -50 } },
-      },
-    );
-  }
+    orderId: normalizedOrderId,
+    paymentId: normalizedPaymentId,
+    amount,
+    source: requestedUserId ? 'verify' : 'callback',
+  });
 
   const wallet = await UserWallet.findOne({ userId: effectiveUserId })
     .select('balance refundWallet transactions')

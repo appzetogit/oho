@@ -41,6 +41,7 @@ import {
   signAccessToken,
 } from "../services/authService.js";
 import { cancelRideByDriver, emitToDriver } from "../../services/dispatchService.js";
+import { creditDriverWalletForRazorpayPayment } from "../../services/walletTopupReconcileService.js";
 import { CancellationReason } from "../../admin/models/CancellationReason.js";
 import { notifyLateAvailableDriver } from "../../services/dispatchService.js";
 import { forwardNativeLocationToRide } from "../../services/nativeRideLocationService.js";
@@ -7000,14 +7001,20 @@ const verifyAndApplyDriverRazorpayWalletTopup = async ({
   }
 
   const amount = Math.round(amountPaise) / 100;
-  const alreadyCredited = await WalletTransaction.findOne({
-    driverId: effectiveDriverId,
-    "metadata.providerPaymentId": normalizedPaymentId,
-  })
-    .select("_id")
-    .lean();
 
-  if (alreadyCredited) {
+  // Shared with the background reconcile, which credits top-ups whose app never
+  // came back to verify (common with UPI apps); the claim inside stops the two
+  // from crediting the same payment twice. It also emits driver:wallet:updated.
+  const result = await creditDriverWalletForRazorpayPayment({
+    driverId: effectiveDriverId,
+    orderId: effectiveOrderId,
+    paymentId: normalizedPaymentId,
+    paymentLinkId: normalizedPaymentLinkId,
+    amount,
+    source: requestedDriverId ? "verify" : "callback",
+  });
+
+  if (!result.credited) {
     const driver = await Driver.findById(effectiveDriverId);
     return {
       driverId: effectiveDriverId,
@@ -7017,28 +7024,10 @@ const verifyAndApplyDriverRazorpayWalletTopup = async ({
     };
   }
 
-  const result = await topUpDriverWallet({
-    driverId: effectiveDriverId,
-    amount,
-    metadata: {
-      source: "razorpay",
-      provider: "razorpay",
-      providerOrderId: effectiveOrderId,
-      providerPaymentId: normalizedPaymentId,
-      providerPaymentLinkId: normalizedPaymentLinkId,
-    },
-  });
-
-  const payload = {
-    wallet: result.wallet,
-    transaction: result.transaction,
-  };
-
-  emitToDriver(effectiveDriverId, "driver:wallet:updated", payload);
-
   return {
     driverId: effectiveDriverId,
-    ...payload,
+    wallet: result.wallet,
+    transaction: result.transaction,
     alreadyCredited: false,
   };
 };
