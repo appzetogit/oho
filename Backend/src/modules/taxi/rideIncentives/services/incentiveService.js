@@ -164,7 +164,7 @@ export const payRideIncentive = async (rideId) => {
 
   const driver = await Driver.findById(ride.driverId).select('phone approve status deletedAt').lean();
   const day = toIstDayKey(ride.completedAt);
-  const [paidToday, pairPaidToday, rider] = await Promise.all([
+  const [paidToday, pairPaidToday, pairPaidEver, rider] = await Promise.all([
     RideIncentivePayout.countDocuments({
       driverId: ride.driverId,
       day,
@@ -178,7 +178,14 @@ export const payRideIncentive = async (rideId) => {
         status: { $in: ['pending', 'paid'] },
       })
       : 0,
-    ride.userId ? User.findById(ride.userId).select('phone').lean() : null,
+    ride.userId
+      ? RideIncentivePayout.countDocuments({
+        driverId: ride.driverId,
+        riderId: ride.userId,
+        status: { $in: ['pending', 'paid'] },
+      })
+      : 0,
+    ride.userId ? User.findById(ride.userId).select('phone createdAt').lean() : null,
   ]);
   const rules = normalizeIncentiveSettings(settings);
 
@@ -188,7 +195,9 @@ export const payRideIncentive = async (rideId) => {
     ride,
     driver,
     riderPhone: rider?.phone || '',
+    riderCreatedAt: rider?.createdAt || null,
     pairPaidToday,
+    pairPaidEver,
   });
   const decision = fakeReason
     ? { pay: false, amount: 0, reason: fakeReason }

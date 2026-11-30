@@ -30,6 +30,12 @@ export const normalizeIncentiveSettings = (raw = {}) => ({
   min_trip_minutes: Math.max(0, Number(raw.min_trip_minutes ?? 2) || 0),
   min_driven_share: Math.min(1, Math.max(0, Number(raw.min_driven_share ?? 0.3) || 0)),
   max_per_rider_per_driver_per_day: Math.floor(Math.max(0, Number(raw.max_per_rider_per_driver_per_day ?? 2) || 0)),
+  // A rider account younger than this earns any one driver the incentive only
+  // once. Fake accounts made for a friend or a second phone are reused with the
+  // same driver; a genuine new customer rarely rides the same driver twice in
+  // their first days. (A plain "no incentive for new accounts" rule was
+  // measured on live data and would have blocked a third of genuine rides.)
+  new_rider_days: Math.max(0, Number(raw.new_rider_days ?? 3) || 0),
 });
 
 // Below this, tracked distance is GPS noise rather than a trip.
@@ -42,9 +48,19 @@ const lastTenDigits = (phone) => String(phone || '').replace(/\D/g, '').slice(-1
  * real trip, not for any ride that reaches "completed".
  *
  *   riderPhone       phone of the account that booked the ride
+ *   riderCreatedAt   when that account was created
  *   pairPaidToday    incentives already paid today for this rider + driver
+ *   pairPaidEver     incentives ever paid for this rider + driver
  */
-export const fakeRideReason = ({ settings, ride, driver, riderPhone = '', pairPaidToday = 0 }) => {
+export const fakeRideReason = ({
+  settings,
+  ride,
+  driver,
+  riderPhone = '',
+  riderCreatedAt = null,
+  pairPaidToday = 0,
+  pairPaidEver = 0,
+}) => {
   const driverDigits = lastTenDigits(driver?.phone);
   if (driverDigits.length === 10 && driverDigits === lastTenDigits(riderPhone)) {
     return 'driver booked the ride from their own number';
@@ -64,6 +80,13 @@ export const fakeRideReason = ({ settings, ride, driver, riderPhone = '', pairPa
 
   if (settings.max_per_rider_per_driver_per_day > 0 && pairPaidToday >= settings.max_per_rider_per_driver_per_day) {
     return 'same rider and driver too often today';
+  }
+
+  if (settings.new_rider_days > 0 && riderCreatedAt && ride.completedAt && pairPaidEver >= 1) {
+    const accountAgeMs = new Date(ride.completedAt) - new Date(riderCreatedAt);
+    if (accountAgeMs < settings.new_rider_days * 24 * 60 * 60 * 1000) {
+      return 'new rider account reused with the same driver';
+    }
   }
 
   return '';

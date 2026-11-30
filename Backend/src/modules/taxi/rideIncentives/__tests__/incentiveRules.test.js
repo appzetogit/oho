@@ -101,11 +101,29 @@ test('fake-ride guards can be turned off with 0', () => {
   assert.equal(fakeRideReason({ settings: off, ride: fake, driver, riderPhone: '9000000001' }), 'driver booked the ride from their own number');
 });
 
+test('a new rider account earns a driver the incentive only once', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const reason = (args) => fakeRideReason({ settings: settings(), ride: realTrip, driver, riderPhone: '9000000099', ...args });
+  const oneDayOld = new Date(realTrip.completedAt.getTime() - day);
+  // First ride together: fine, a new customer is welcome.
+  assert.equal(reason({ riderCreatedAt: oneDayOld, pairPaidEver: 0 }), '');
+  // Same fresh account back with the same driver: refused.
+  assert.equal(reason({ riderCreatedAt: oneDayOld, pairPaidEver: 1, pairPaidToday: 1 }), 'new rider account reused with the same driver');
+  // Once the account is 3 days old, repeats are normal.
+  const fourDaysOld = new Date(realTrip.completedAt.getTime() - 4 * day);
+  assert.equal(reason({ riderCreatedAt: fourDaysOld, pairPaidEver: 5 }), '');
+  // Switched off with 0.
+  assert.equal(fakeRideReason({
+    settings: settings({ new_rider_days: 0 }), ride: realTrip, driver, riderPhone: '9000000099', riderCreatedAt: oneDayOld, pairPaidEver: 3,
+  }), '');
+});
+
 test('fake-ride guard defaults', () => {
   const s = normalizeIncentiveSettings({});
   assert.equal(s.min_trip_minutes, 2);
   assert.equal(s.min_driven_share, 0.3);
   assert.equal(s.max_per_rider_per_driver_per_day, 2);
+  assert.equal(s.new_rider_days, 3);
 });
 
 test('bad settings are refused', () => {

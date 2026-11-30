@@ -20,6 +20,7 @@ import { resolveTransportDispatchConfig } from './transportSettingsService.js';
 import { sendPushNotificationToEntities } from './pushNotificationService.js';
 import { estimateOfferEarnings } from '../rideIncentives/services/incentiveService.js';
 import { notifyRideCancelledByUser } from './rideNotificationService.js';
+import { isSamePhone, withoutSelfBookedDrivers } from './selfBookingGuard.js';
 
 const activeDispatches = new Map();
 let ioInstance = null;
@@ -1553,10 +1554,11 @@ const dispatchAttempt = async (rideId, attemptIndex = 0) => {
 
     const rejectedDriverIds = new Set(dispatchState.rejectedDriverIds);
     const notifiedDriverIds = new Set(dispatchState.notifiedDriverIds);
-    const availableDrivers = drivers.filter((driver) => {
+    // Never offer a driver a ride booked from their own number.
+    const availableDrivers = await withoutSelfBookedDrivers(ride, drivers.filter((driver) => {
       const driverId = String(driver._id);
       return !rejectedDriverIds.has(driverId) && !notifiedDriverIds.has(driverId);
-    });
+    }));
     const targetDrivers = dispatchConfig.dispatchType === 'broadcast'
       ? availableDrivers
       : availableDrivers.slice(0, 1);
@@ -1716,7 +1718,7 @@ export const notifyLateAvailableDriver = async (driverId) => {
     lateDriverNotificationTimestamps.set(driverKey, Date.now());
 
     const driver = await Driver.findById(driverId)
-      .select('_id isOnline isOnRide wallet location zoneId vehicleTypeId vehicleType vehicleIconType');
+      .select('_id phone isOnline isOnRide wallet location zoneId vehicleTypeId vehicleType vehicleIconType');
 
     // The wallet rule is applied by matching below, against the live minimum.
     if (!driver?.isOnline || driver?.isOnRide || !driver?.location?.coordinates?.length) {
@@ -1730,6 +1732,11 @@ export const notifyLateAvailableDriver = async (driverId) => {
       const ride = await Ride.findById(rideId).populate('userId', 'name phone countryCode');
 
       if (!ride || ride.status !== RIDE_STATUS.SEARCHING) {
+        continue;
+      }
+
+      // Never offer a driver a ride booked from their own number.
+      if (isSamePhone(driver.phone, ride.userId?.phone)) {
         continue;
       }
 

@@ -12,6 +12,7 @@ import { incrementDriverTodaySummaryForCompletedRide } from '../driver/services/
 import { payRideIncentive, promiseRideIncentive } from '../rideIncentives/services/incentiveService.js';
 import { applyDriverWalletAdjustment, ensureDriverWalletCanAcceptRide, settleCompletedRideWallet } from '../driver/services/walletService.js';
 import { sendRideInvoiceEmail } from './invoiceService.js';
+import { assertNotSelfBooking } from './selfBookingGuard.js';
 import { Delivery } from '../user/models/Delivery.js';
 import { RideBid } from '../user/models/RideBid.js';
 import { Ride } from '../user/models/Ride.js';
@@ -1663,6 +1664,8 @@ export const acceptRideAssignment = async ({ rideId, driverId }) => {
     throw new ApiError(409, 'Driver is unavailable to accept this ride');
   }
 
+  await assertNotSelfBooking(ride, driver);
+
   const blockedDriverIds = await getDriverIdsBlockedByUpcomingScheduledRides([driverId]);
   if (blockedDriverIds.has(String(driverId))) {
     throw new ApiError(409, 'Driver is blocked from new rides within 30 minutes of a scheduled trip');
@@ -2426,6 +2429,8 @@ export const acceptRideBidAssignment = async ({ rideId, bidId, userId }) => {
   if (!driver) {
     throw new ApiError(409, 'Driver is unavailable to accept this bid');
   }
+
+  await assertNotSelfBooking(ride, driver);
 
   const blockedDriverIds = await getDriverIdsBlockedByUpcomingScheduledRides([String(bid.driverId || '')]);
   if (blockedDriverIds.has(String(bid.driverId || ''))) {
