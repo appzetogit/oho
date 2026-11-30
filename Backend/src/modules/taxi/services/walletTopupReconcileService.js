@@ -15,6 +15,7 @@
  */
 import { resolveConfiguredGatewayCredentials } from './paymentGatewayService.js';
 import { ProviderPaymentCredit } from './models/ProviderPaymentCredit.js';
+import { PaymentIdentity } from './models/PaymentIdentity.js';
 import { emitToDriver } from './dispatchService.js';
 import { UserWallet } from '../user/models/UserWallet.js';
 import { WalletTransaction } from '../driver/models/WalletTransaction.js';
@@ -243,6 +244,33 @@ const classifyPayment = (payment, order) => {
   return null;
 };
 
+/**
+ * Notes who paid with which UPI ID, for the incentive fraud score: a rider and
+ * a driver sharing one is almost certainly one person. The payer is the rider
+ * for their wallet top-ups and ride payments, the driver for theirs.
+ */
+const recordPaymentIdentity = async (payment, order) => {
+  const orderNotes = order?.notes && typeof order.notes === 'object' ? order.notes : {};
+  const paymentNotes = payment?.notes && typeof payment.notes === 'object' ? payment.notes : {};
+  const wallet = classifyPayment(payment, order);
+  let owner = wallet ? { type: wallet.target, id: wallet.targetId } : null;
+  if (!owner && orderNotes.rideId && orderNotes.userId) owner = { type: 'user', id: String(orderNotes.userId) };
+  if (!owner && paymentNotes.rideId && paymentNotes.userId) owner = { type: 'user', id: String(paymentNotes.userId) };
+
+  await PaymentIdentity.updateOne(
+    { paymentId: payment.id },
+    {
+      $setOnInsert: {
+        vpa: String(payment.vpa || '').trim().toLowerCase(),
+        ownerType: owner?.type || '',
+        ownerId: owner?.id || '',
+        paidAt: payment.created_at ? new Date(payment.created_at * 1000) : null,
+      },
+    },
+    { upsert: true },
+  );
+};
+
 export const runWalletTopupReconcile = async ({ lookbackHours: hours = SWEEP_LOOKBACK_HOURS } = {}) => {
   let credentials;
   try {
@@ -266,12 +294,20 @@ export const runWalletTopupReconcile = async ({ lookbackHours: hours = SWEEP_LOO
         .filter((row) => row.status !== 'claimed' || row.creditedAt || Date.now() - new Date(row.updatedAt).getTime() < STALE_CLAIM_MS)
         .map((row) => row.paymentId),
     );
+    const identityKnown = new Set(
+      (await PaymentIdentity.find({ paymentId: { $in: captured.map((item) => item.id) } }).select('paymentId').lean())
+        .map((row) => row.paymentId),
+    );
 
     for (const payment of captured) {
-      if (known.has(payment.id)) continue;
-      summary.checked += 1;
+      const needsCredit = !known.has(payment.id);
+      const needsIdentity = !identityKnown.has(payment.id);
+      if (!needsCredit && !needsIdentity) continue;
+      if (needsCredit) summary.checked += 1;
       try {
         const order = await razorpayGet(`/orders/${encodeURIComponent(payment.order_id)}`, credentials);
+        if (needsIdentity) await recordPaymentIdentity(payment, order);
+        if (!needsCredit) continue;
         const owner = classifyPayment(payment, order);
         if (!owner) {
           await ProviderPaymentCredit.updateOne(

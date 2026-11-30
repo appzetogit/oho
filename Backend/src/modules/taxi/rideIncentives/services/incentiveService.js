@@ -7,12 +7,15 @@ import { monthOf, toIstDayKey } from '../../milestones/services/milestoneRules.j
 import { sendPushNotificationToEntities } from '../../services/pushNotificationService.js';
 import { Ride } from '../../user/models/Ride.js';
 import { User } from '../../user/models/User.js';
+import { PaymentIdentity } from '../../services/models/PaymentIdentity.js';
 import { RideIncentivePayout } from '../models/RideIncentivePayout.js';
 import { RideIncentiveSettings } from '../models/RideIncentiveSettings.js';
 import {
   decideIncentive,
   fakeRideReason,
+  isStrikeReason,
   rideRiskScore,
+  strikeSuspensionReason,
   incentiveSettingsProblem,
   normalizeIncentiveSettings,
 } from './incentiveRules.js';
@@ -39,6 +42,100 @@ const getSettings = async () => {
   return existing || { enabled: false, rates: [], max_rides_per_driver_per_day: 10, min_distance_km: 1, only_driver_phones: [] };
 };
 
+/**
+ * True when the rider has paid with a UPI ID the driver has also paid with,
+ * or that the driver gets their payouts on. Exact UPI ID match only.
+ */
+const riderSharesPaymentAccountWithDriver = async (riderId, driverId, driver) => {
+  const [riderRows, driverRows] = await Promise.all([
+    PaymentIdentity.find({ ownerType: 'user', ownerId: String(riderId), vpa: { $ne: '' } }).select('vpa').lean(),
+    PaymentIdentity.find({ ownerType: 'driver', ownerId: String(driverId), vpa: { $ne: '' } }).select('vpa').lean(),
+  ]);
+  if (!riderRows.length) return false;
+  const driverVpas = new Set(driverRows.map((row) => row.vpa));
+  const payoutUpi = String(driver?.bankDetails?.upiId || '').trim().toLowerCase();
+  if (payoutUpi) driverVpas.add(payoutUpi);
+  return riderRows.some((row) => driverVpas.has(row.vpa));
+};
+
+/**
+ * Takes a paid incentive back from the driver's wallet as a fake ride, and
+ * records a strike. The payout row is claimed (paid -> reversed) before any
+ * money moves, so two admins clicking at once cannot take it back twice; if
+ * the wallet write then fails, the claim is undone.
+ */
+export const reverseIncentivePayout = async ({ payoutId, adminId = '', reason = '' }) => {
+  const why = String(reason || '').trim() || 'fake ride';
+  const payout = await RideIncentivePayout.findOneAndUpdate(
+    { _id: payoutId, status: 'paid' },
+    { $set: { status: 'reversed', strike: true, reversedAt: new Date(), reversedBy: String(adminId), reverseReason: why } },
+    { returnDocument: 'after' },
+  ).lean();
+  if (!payout) {
+    throw new ApiError(409, 'Only a paid incentive can be taken back, and this one is not (or was already taken back).');
+  }
+
+  let walletResult;
+  try {
+    walletResult = await applyDriverWalletAdjustment({
+      driverId: payout.driverId,
+      rideId: payout.rideId,
+      amount: -Math.abs(payout.amount),
+      type: 'adjustment',
+      description: `Incentive taken back: ${why}`,
+      metadata: { source: 'ride_incentive_reversal', payoutId: String(payout._id), reversedBy: String(adminId) },
+    });
+  } catch (error) {
+    await RideIncentivePayout.updateOne(
+      { _id: payout._id, status: 'reversed' },
+      { $set: { status: 'paid', strike: false, reversedAt: null, reversedBy: '', reverseReason: '' } },
+    );
+    throw error;
+  }
+
+  await Promise.all([
+    RideIncentivePayout.updateOne(
+      { _id: payout._id },
+      { $set: { reversalTransactionId: walletResult?.transaction?._id || null } },
+    ),
+    Ride.updateOne({ _id: payout.rideId }, { $set: { companyIncentive: 0 } }),
+  ]);
+
+  sendPushNotificationToEntities({
+    driverIds: [payout.driverId],
+    title: `₹${payout.amount} incentive taken back`,
+    body: `A ride was found to be fake (${why}). Repeated fake rides suspend your incentives.`,
+    data: { type: 'driver_ride_incentive_reversed', rideId: String(payout.rideId) },
+  }).catch(() => {});
+
+  return { payoutId: String(payout._id), amount: payout.amount };
+};
+
+/** Takes back every paid incentive this driver received in the last `days` days. */
+export const reverseRecentDriverIncentives = async ({ driverId, days = 7, adminId = '', reason = '' }) => {
+  const since = new Date(Date.now() - Math.max(1, Number(days) || 7) * 24 * 60 * 60 * 1000);
+  const payouts = await RideIncentivePayout.find({ driverId, status: 'paid', paidAt: { $gte: since } })
+    .select('_id').lean();
+  let count = 0;
+  let amount = 0;
+  for (const payout of payouts) {
+    try {
+      const result = await reverseIncentivePayout({ payoutId: payout._id, adminId, reason });
+      count += 1;
+      amount += result.amount;
+    } catch (error) {
+      console.error('[ride-incentive] could not take back', String(payout._id), error?.message || error);
+    }
+  }
+  return { count, amount: Math.round(amount * 100) / 100 };
+};
+
+/** An admin pardon: the driver's strikes stop counting, lifting any suspension. */
+export const clearDriverStrikes = async (driverId) => {
+  const result = await RideIncentivePayout.updateMany({ driverId, strike: true }, { $set: { strike: false } });
+  return { cleared: result.modifiedCount || 0 };
+};
+
 const serializeSettings = (settings) => ({
   ...normalizeIncentiveSettings(settings),
   startsAt: settings.startsAt || null,
@@ -56,11 +153,13 @@ export const getIncentiveAdminView = async () => {
 };
 
 export const updateIncentiveSettings = async (payload = {}, adminId = '') => {
-  const next = normalizeIncentiveSettings(payload);
-  const problem = incentiveSettingsProblem(next, payload.only_driver_phones);
+  const current = await getSettings();
+  // The admin form only sends the fields it shows. Settings it doesn't show
+  // (the fraud guards) keep their saved values instead of resetting.
+  const next = normalizeIncentiveSettings({ ...current, ...payload });
+  const problem = incentiveSettingsProblem(next, payload.only_driver_phones ?? current.only_driver_phones);
   if (problem) throw new ApiError(400, problem);
 
-  const current = await getSettings();
   const switchingOn = next.enabled && !current.enabled;
 
   await ensureIndexes();
@@ -163,9 +262,11 @@ export const payRideIncentive = async (rideId) => {
   // unless the driver accepted it on a promise.
   if (promised <= 0 && (!settings.startsAt || new Date(ride.completedAt) < new Date(settings.startsAt))) return 0;
 
-  const driver = await Driver.findById(ride.driverId).select('phone approve status deletedAt').lean();
+  const driver = await Driver.findById(ride.driverId).select('phone approve status deletedAt bankDetails.upiId').lean();
   const day = toIstDayKey(ride.completedAt);
-  const [paidToday, pairPaidToday, pairPaidEver, rider, riderHistory] = await Promise.all([
+  const rules = normalizeIncentiveSettings(settings);
+  const strikeWindowStart = new Date(Date.now() - rules.fraud_strike_window_days * 24 * 60 * 60 * 1000);
+  const [paidToday, pairPaidToday, pairPaidEver, rider, riderHistory, strikeCount, sharedPaymentAccount] = await Promise.all([
     RideIncentivePayout.countDocuments({
       driverId: ride.driverId,
       day,
@@ -194,12 +295,18 @@ export const payRideIncentive = async (rideId) => {
         { $group: { _id: null, rides: { $sum: 1 }, drivers: { $addToSet: '$driverId' } } },
       ]).then(([row]) => ({ rides: row?.rides || 0, drivers: row?.drivers?.length || 0 }))
       : { rides: 0, drivers: 0 },
+    RideIncentivePayout.countDocuments({
+      driverId: ride.driverId,
+      strike: true,
+      createdAt: { $gte: strikeWindowStart },
+    }),
+    ride.userId ? riderSharesPaymentAccountWithDriver(ride.userId, ride.driverId, driver) : false,
   ]);
-  const rules = normalizeIncentiveSettings(settings);
   const riskInputs = {
     riderCreatedAt: rider?.createdAt || null,
     riderCompletedRides: riderHistory.rides,
     riderDistinctDrivers: riderHistory.drivers,
+    sharedPaymentAccount,
   };
   const risk = rideRiskScore({ settings: rules, ride, ...riskInputs });
 
@@ -213,11 +320,17 @@ export const payRideIncentive = async (rideId) => {
     pairPaidEver,
     ...riskInputs,
   });
+  // A driver with enough recent strikes earns nothing until an admin clears
+  // them. Checked after the fake-ride checks, so a further fake ride while
+  // suspended still records its own strike.
+  const suspendedReason = strikeSuspensionReason(rules, strikeCount);
   const decision = fakeReason
     ? { pay: false, amount: 0, reason: fakeReason }
-    : promised > 0
-      ? { pay: true, amount: promised, reason: '' }
-      : decideIncentive({ settings: rules, ride, driver, paidToday });
+    : suspendedReason
+      ? { pay: false, amount: 0, reason: suspendedReason }
+      : promised > 0
+        ? { pay: true, amount: promised, reason: '' }
+        : decideIncentive({ settings: rules, ride, driver, paidToday });
 
   let row;
   try {
@@ -234,6 +347,7 @@ export const payRideIncentive = async (rideId) => {
       reason: decision.reason,
       riskScore: risk.score,
       riskSignals: risk.signals,
+      strike: !decision.pay && isStrikeReason(decision.reason),
     });
   } catch (error) {
     if (error?.code === 11000) return 0; // someone else got to this ride first
@@ -360,6 +474,9 @@ export const listIncentivePayouts = async ({ limit = 30 } = {}, now = new Date()
     },
     results: rows.map((row) => ({
       id: String(row._id),
+      driverId: String(row.driverId?._id || row.driverId || ''),
+      riskScore: row.riskScore || 0,
+      strike: Boolean(row.strike),
       driverName: row.driverId?.name || '',
       driverPhone: row.driverId?.phone || '',
       vehicle: names.get(row.vehicleTypeId) || '',
@@ -367,7 +484,7 @@ export const listIncentivePayouts = async ({ limit = 30 } = {}, now = new Date()
       distanceKm: Math.round((row.distanceMeters || 0) / 100) / 10,
       amount: row.amount,
       status: row.status,
-      reason: row.reason || row.error,
+      reason: row.status === 'reversed' ? `Taken back: ${row.reverseReason || 'fake ride'}` : (row.reason || row.error),
       day: row.day,
       createdAt: row.createdAt,
     })),

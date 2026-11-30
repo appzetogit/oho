@@ -55,6 +55,56 @@ const RideIncentive = () => {
     }
   }, []);
 
+  // Fraud actions. Each moves a driver's money or changes what they can earn,
+  // so each asks first and then reloads the list from the server.
+  const [actingOn, setActingOn] = useState('');
+
+  const runAction = async (key, action, successText) => {
+    setActingOn(key);
+    try {
+      const res = await action();
+      toast.success(successText(res?.data || {}));
+      await loadPayouts();
+    } catch (err) {
+      toast.error(err?.message || 'That did not work. Nothing was changed.');
+    } finally {
+      setActingOn('');
+    }
+  };
+
+  const takeBack = (row) => {
+    const reason = window.prompt(
+      `Take back ₹${row.amount} from ${row.driverName || 'this driver'}'s wallet as a fake ride?\n\n`
+      + 'It counts as a fraud strike, and the driver is notified. Their wallet can go negative.\n\nReason:',
+      'fake ride',
+    );
+    if (reason === null) return;
+    runAction(row.id, () => adminService.reverseRideIncentivePayout(row.id, reason), () => `₹${row.amount} taken back`);
+  };
+
+  const takeBackAll = (row) => {
+    const reason = window.prompt(
+      `Take back EVERY incentive paid to ${row.driverName || 'this driver'} in the last 7 days?\n\n`
+      + 'Each counts as a fraud strike. Their wallet can go negative.\n\nReason:',
+      'fake rides',
+    );
+    if (reason === null) return;
+    runAction(
+      `all-${row.driverId}`,
+      () => adminService.reverseRecentDriverIncentives(row.driverId, 7, reason),
+      (data) => `Took back ${data.count || 0} incentives (₹${data.amount || 0})`,
+    );
+  };
+
+  const clearStrikes = (row) => {
+    if (!window.confirm(`Clear all fraud strikes for ${row.driverName || 'this driver'}? Their incentives start paying again.`)) return;
+    runAction(
+      `strikes-${row.driverId}`,
+      () => adminService.clearDriverIncentiveStrikes(row.driverId),
+      (data) => `Cleared ${data.cleared || 0} strikes`,
+    );
+  };
+
   useEffect(() => {
     (async () => {
       try {
@@ -247,6 +297,7 @@ const RideIncentive = () => {
                     <th className="px-4 py-2 font-semibold">Distance</th>
                     <th className="px-4 py-2 font-semibold">Incentive</th>
                     <th className="px-4 py-2 font-semibold">Result</th>
+                    <th className="px-4 py-2 font-semibold">Fraud</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
@@ -259,7 +310,49 @@ const RideIncentive = () => {
                       <td className="px-4 py-2 tabular-nums text-gray-700">{row.distanceKm} km</td>
                       <td className="px-4 py-2 tabular-nums font-semibold text-gray-900">₹{row.amount}</td>
                       <td className={`px-4 py-2 font-semibold ${row.status === 'paid' ? 'text-emerald-700' : row.status === 'skipped' ? 'text-gray-500' : 'text-rose-600'}`}>
-                        {row.status === 'skipped' ? `Not paid: ${row.reason}` : row.status}
+                        {row.status === 'skipped' ? `Not paid: ${row.reason}` : row.status === 'reversed' ? row.reason : row.status}
+                      </td>
+                      <td className="px-4 py-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {row.riskScore > 0 ? (
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${row.riskScore >= 60 ? 'bg-rose-100 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>
+                              Risk {row.riskScore}
+                            </span>
+                          ) : null}
+                          {row.strike ? (
+                            <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">Strike</span>
+                          ) : null}
+                          {row.status === 'paid' ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={Boolean(actingOn)}
+                                onClick={() => takeBack(row)}
+                                className="rounded border border-rose-200 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+                              >
+                                {actingOn === row.id ? 'Taking back…' : 'Take back'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(actingOn) || !row.driverId}
+                                onClick={() => takeBackAll(row)}
+                                className="rounded border border-gray-200 px-2 py-0.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                              >
+                                {actingOn === `all-${row.driverId}` ? 'Working…' : 'All from driver (7d)'}
+                              </button>
+                            </>
+                          ) : null}
+                          {row.strike ? (
+                            <button
+                              type="button"
+                              disabled={Boolean(actingOn) || !row.driverId}
+                              onClick={() => clearStrikes(row)}
+                              className="rounded border border-gray-200 px-2 py-0.5 text-[11px] font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-40"
+                            >
+                              {actingOn === `strikes-${row.driverId}` ? 'Clearing…' : 'Clear strikes'}
+                            </button>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   ))}

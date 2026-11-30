@@ -42,7 +42,30 @@ export const normalizeIncentiveSettings = (raw = {}) => ({
   incentive_hold_days: Math.max(0, Number(raw.incentive_hold_days ?? 2) || 0),
   // A ride whose fraud score (rideRiskScore) reaches this earns nothing. 0 = off.
   max_risk_score: Math.max(0, Number(raw.max_risk_score ?? 60) || 0),
+  // This many strikes within fraud_strike_window_days suspends a driver's
+  // incentives until an admin clears them. 0 = never suspend.
+  max_fraud_strikes: Math.floor(Math.max(0, Number(raw.max_fraud_strikes ?? 3) || 0)),
+  fraud_strike_window_days: Math.max(1, Number(raw.fraud_strike_window_days ?? 30) || 30),
 });
+
+/**
+ * Refusals that count as a strike: strong evidence of a deliberately fake
+ * ride. Weaker ones (a GPS gap, a quick trip, a repeat rider) do not, so an
+ * honest driver with a bad phone is never suspended for it.
+ */
+const STRIKE_REASON_PREFIXES = [
+  'driver booked the ride from their own number',
+  'fake GPS app was used on this ride',
+  'high fraud risk',
+];
+export const isStrikeReason = (reason) =>
+  STRIKE_REASON_PREFIXES.some((prefix) => String(reason || '').startsWith(prefix));
+
+/** Why this driver's incentives are suspended, or '' if they are not. */
+export const strikeSuspensionReason = (settings, strikeCount) =>
+  settings.max_fraud_strikes > 0 && strikeCount >= settings.max_fraud_strikes
+    ? `incentives suspended: ${strikeCount} fraud strikes in ${settings.fraud_strike_window_days} days`
+    : '';
 
 /**
  * Soft fraud signals, each worth points. None is proof alone: mobile networks
@@ -51,6 +74,9 @@ export const normalizeIncentiveSettings = (raw = {}) => ({
  * booking themselves from a second phone at home.
  */
 export const RISK_WEIGHTS = Object.freeze({
+  // Rider and driver have paid with (or get paid to) the same UPI ID: almost
+  // certainly one person, so this alone reaches the default threshold.
+  same_payment_account: 60,
   same_network: 50, // booked and accepted from the same internet connection
   driver_at_pickup: 25, // driver was already at the pickup when they accepted
   new_rider_account: 15, // rider account younger than new_rider_days
@@ -64,10 +90,12 @@ export const rideRiskScore = ({
   riderCreatedAt = null,
   riderCompletedRides = 0,
   riderDistinctDrivers = 0,
+  sharedPaymentAccount = false,
 }) => {
   const signals = [];
   const fraud = ride?.fraudSignals || {};
 
+  if (sharedPaymentAccount) signals.push('same_payment_account');
   if (fraud.bookingNetwork && fraud.bookingNetwork === fraud.acceptNetwork) signals.push('same_network');
   if (Number.isFinite(fraud.acceptDistanceMeters) && fraud.acceptDistanceMeters <= DRIVER_AT_PICKUP_METERS) {
     signals.push('driver_at_pickup');
@@ -113,6 +141,7 @@ export const fakeRideReason = ({
   pairPaidEver = 0,
   riderCompletedRides = 0,
   riderDistinctDrivers = 0,
+  sharedPaymentAccount = false,
 }) => {
   const driverDigits = lastTenDigits(driver?.phone);
   if (driverDigits.length === 10 && driverDigits === lastTenDigits(riderPhone)) {
@@ -148,7 +177,9 @@ export const fakeRideReason = ({
   }
 
   if (settings.max_risk_score > 0) {
-    const risk = rideRiskScore({ settings, ride, riderCreatedAt, riderCompletedRides, riderDistinctDrivers });
+    const risk = rideRiskScore({
+      settings, ride, riderCreatedAt, riderCompletedRides, riderDistinctDrivers, sharedPaymentAccount,
+    });
     if (risk.score >= settings.max_risk_score) {
       return `high fraud risk (${risk.score}: ${risk.signals.join(', ')})`;
     }

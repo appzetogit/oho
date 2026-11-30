@@ -7,8 +7,10 @@ import {
   incentiveAmount,
   incentiveHoldStart,
   incentiveSettingsProblem,
+  isStrikeReason,
   normalizeIncentiveSettings,
   rideRiskScore,
+  strikeSuspensionReason,
   withdrawableBalance,
 } from '../services/incentiveRules.js';
 
@@ -170,6 +172,36 @@ test('fraud score adds up soft signals; one alone never blocks', () => {
   assert.equal(score({ fraudSignals: { bookingNetwork: '', acceptNetwork: '' } }).score, 0);
   // Switched off with 0.
   assert.equal(fakeRideReason({ settings: settings({ max_risk_score: 0 }), ride: { ...realTrip, fraudSignals: atHome }, driver, riderPhone: '9000000099' }), '');
+});
+
+test('a rider and driver sharing a UPI ID is enough on its own', () => {
+  const s = settings();
+  assert.deepEqual(rideRiskScore({ settings: s, ride: realTrip, sharedPaymentAccount: true }), {
+    score: 60, signals: ['same_payment_account'],
+  });
+  assert.equal(
+    fakeRideReason({ settings: s, ride: realTrip, driver, riderPhone: '9000000099', sharedPaymentAccount: true }),
+    'high fraud risk (60: same_payment_account)',
+  );
+});
+
+test('only strong fraud evidence counts as a strike', () => {
+  assert.equal(isStrikeReason('driver booked the ride from their own number'), true);
+  assert.equal(isStrikeReason('fake GPS app was used on this ride'), true);
+  assert.equal(isStrikeReason('high fraud risk (75: same_network, driver_at_pickup)'), true);
+  // Could be an honest driver with a bad phone or a short trip.
+  assert.equal(isStrikeReason('vehicle did not travel the trip'), false);
+  assert.equal(isStrikeReason('trip ended too quickly'), false);
+  assert.equal(isStrikeReason('same rider and driver too often today'), false);
+  assert.equal(isStrikeReason(''), false);
+});
+
+test('three strikes in the window suspends incentives', () => {
+  const s = settings();
+  assert.equal(s.max_fraud_strikes, 3);
+  assert.equal(strikeSuspensionReason(s, 2), '');
+  assert.equal(strikeSuspensionReason(s, 3), 'incentives suspended: 3 fraud strikes in 30 days');
+  assert.equal(strikeSuspensionReason(settings({ max_fraud_strikes: 0 }), 50), '');
 });
 
 test('fake-ride guard defaults', () => {

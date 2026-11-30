@@ -35,6 +35,8 @@ const rideIncentiveSettingsSchema = new mongoose.Schema(
     new_rider_days: { type: Number, default: 3, min: 0 },
     incentive_hold_days: { type: Number, default: 2, min: 0 },
     max_risk_score: { type: Number, default: 60, min: 0 },
+    max_fraud_strikes: { type: Number, default: 3, min: 0 },
+    fraud_strike_window_days: { type: Number, default: 30, min: 1 },
     startsAt: { type: Date, default: null },
     updatedBy: { type: String, default: '' },
   },

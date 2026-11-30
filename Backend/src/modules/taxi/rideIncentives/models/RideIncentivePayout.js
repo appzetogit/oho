@@ -26,7 +26,16 @@ const rideIncentivePayoutSchema = new mongoose.Schema(
     fare: { type: Number, default: 0 },
     distanceMeters: { type: Number, default: 0 },
     amount: { type: Number, default: 0 },
-    status: { type: String, enum: ['pending', 'paid', 'skipped', 'failed'], required: true },
+    // reversed: paid, then taken back by an admin as a fake ride.
+    status: { type: String, enum: ['pending', 'paid', 'skipped', 'failed', 'reversed'], required: true },
+    // Counts against the driver: a ride refused for strong fraud evidence, or
+    // one an admin took back. Enough strikes suspend the driver's incentives.
+    // An admin clearing strikes sets this back to false.
+    strike: { type: Boolean, default: false },
+    reversedAt: { type: Date, default: null },
+    reversedBy: { type: String, default: '' },
+    reverseReason: { type: String, default: '' },
+    reversalTransactionId: { type: mongoose.Schema.Types.ObjectId, default: null },
     reason: { type: String, default: '' },
     // Fraud score at decision time and the signals behind it, for review.
     riskScore: { type: Number, default: 0 },
@@ -41,6 +50,7 @@ const rideIncentivePayoutSchema = new mongoose.Schema(
 rideIncentivePayoutSchema.index({ rideId: 1 }, { unique: true });
 rideIncentivePayoutSchema.index({ driverId: 1, day: 1, status: 1 });
 rideIncentivePayoutSchema.index({ driverId: 1, riderId: 1, day: 1 });
+rideIncentivePayoutSchema.index({ driverId: 1, strike: 1, createdAt: -1 });
 rideIncentivePayoutSchema.index({ createdAt: -1 });
 
 export const RideIncentivePayout = mongoose.models.TaxiRideIncentivePayout
