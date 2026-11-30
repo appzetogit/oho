@@ -19,6 +19,8 @@ const rideIncentivePayoutSchema = new mongoose.Schema(
   {
     rideId: { type: mongoose.Schema.Types.ObjectId, ref: 'TaxiRide', required: true },
     driverId: { type: mongoose.Schema.Types.ObjectId, ref: 'TaxiDriver', required: true },
+    // The rider, so repeat rides between the same rider and driver can be capped.
+    riderId: { type: mongoose.Schema.Types.ObjectId, ref: 'TaxiUser', default: null },
     vehicleTypeId: { type: String, default: '' },
     day: { type: String, required: true }, // India date the ride was completed
     fare: { type: Number, default: 0 },
@@ -35,6 +37,7 @@ const rideIncentivePayoutSchema = new mongoose.Schema(
 
 rideIncentivePayoutSchema.index({ rideId: 1 }, { unique: true });
 rideIncentivePayoutSchema.index({ driverId: 1, day: 1, status: 1 });
+rideIncentivePayoutSchema.index({ driverId: 1, riderId: 1, day: 1 });
 rideIncentivePayoutSchema.index({ createdAt: -1 });
 
 export const RideIncentivePayout = mongoose.models.TaxiRideIncentivePayout

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   decideIncentive,
+  fakeRideReason,
   incentiveAmount,
   incentiveSettingsProblem,
   normalizeIncentiveSettings,
@@ -61,6 +62,50 @@ test('test list limits who earns', () => {
   const only = settings({ only_driver_phones: '9000000002' });
   assert.equal(decideIncentive({ settings: only, ride, driver }).reason, 'driver not on the test list');
   assert.equal(decideIncentive({ settings: only, ride, driver: { ...driver, phone: '9000000002' } }).pay, true);
+});
+
+const realTrip = {
+  ...ride,
+  tripDistanceMeters: 2800,
+  startedAt: new Date('2026-11-30T10:00:00Z'),
+  completedAt: new Date('2026-11-30T10:09:00Z'),
+};
+
+test('a real trip is not flagged', () => {
+  assert.equal(fakeRideReason({ settings: settings(), ride: realTrip, driver, riderPhone: '9000000099' }), '');
+});
+
+test('fake-ride guards say why', () => {
+  const reason = (args) => fakeRideReason({ settings: settings(), ride: realTrip, driver, riderPhone: '9000000099', ...args });
+  // Booked from the driver's own number, with or without country code.
+  assert.equal(reason({ riderPhone: '+91 90000 00001' }), 'driver booked the ride from their own number');
+  // Started and ended within a minute.
+  assert.equal(reason({ ride: { ...realTrip, completedAt: new Date('2026-11-30T10:01:00Z') } }), 'trip ended too quickly');
+  // Never moved: the pattern in the live data (0 km driven, booked 2.7 km).
+  assert.equal(reason({ ride: { ...realTrip, tripDistanceMeters: 0 } }), 'vehicle did not travel the trip');
+  // 30% of 3 km is 900 m.
+  assert.equal(reason({ ride: { ...realTrip, tripDistanceMeters: 899 } }), 'vehicle did not travel the trip');
+  assert.equal(reason({ ride: { ...realTrip, tripDistanceMeters: 900 } }), '');
+  // A tiny booked distance still needs 200 m on the ground.
+  assert.equal(reason({ ride: { ...realTrip, estimatedDistanceMeters: 100, tripDistanceMeters: 150 } }), 'vehicle did not travel the trip');
+  // Third paid ride today between the same rider and driver.
+  assert.equal(reason({ pairPaidToday: 2 }), 'same rider and driver too often today');
+  assert.equal(reason({ pairPaidToday: 1 }), '');
+});
+
+test('fake-ride guards can be turned off with 0', () => {
+  const off = settings({ min_trip_minutes: 0, min_driven_share: 0, max_per_rider_per_driver_per_day: 0 });
+  const fake = { ...realTrip, tripDistanceMeters: 0, completedAt: realTrip.startedAt };
+  assert.equal(fakeRideReason({ settings: off, ride: fake, driver, riderPhone: '9000000099', pairPaidToday: 50 }), '');
+  // Booking your own ride is never allowed.
+  assert.equal(fakeRideReason({ settings: off, ride: fake, driver, riderPhone: '9000000001' }), 'driver booked the ride from their own number');
+});
+
+test('fake-ride guard defaults', () => {
+  const s = normalizeIncentiveSettings({});
+  assert.equal(s.min_trip_minutes, 2);
+  assert.equal(s.min_driven_share, 0.3);
+  assert.equal(s.max_per_rider_per_driver_per_day, 2);
 });
 
 test('bad settings are refused', () => {

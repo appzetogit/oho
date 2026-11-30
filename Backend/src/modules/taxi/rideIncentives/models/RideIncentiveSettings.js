@@ -28,6 +28,10 @@ const rideIncentiveSettingsSchema = new mongoose.Schema(
     max_rides_per_driver_per_day: { type: Number, default: 10, min: 0 },
     min_distance_km: { type: Number, default: 1, min: 0 },
     only_driver_phones: { type: [String], default: [] },
+    // Fake-ride guards (see fakeRideReason). 0 switches each one off.
+    min_trip_minutes: { type: Number, default: 2, min: 0 },
+    min_driven_share: { type: Number, default: 0.3, min: 0, max: 1 },
+    max_per_rider_per_driver_per_day: { type: Number, default: 2, min: 0 },
     startsAt: { type: Date, default: null },
     updatedBy: { type: String, default: '' },
   },

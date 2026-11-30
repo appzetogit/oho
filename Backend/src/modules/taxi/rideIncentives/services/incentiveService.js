@@ -6,10 +6,12 @@ import { applyDriverWalletAdjustment, estimateRideCommission } from '../../drive
 import { monthOf, toIstDayKey } from '../../milestones/services/milestoneRules.js';
 import { sendPushNotificationToEntities } from '../../services/pushNotificationService.js';
 import { Ride } from '../../user/models/Ride.js';
+import { User } from '../../user/models/User.js';
 import { RideIncentivePayout } from '../models/RideIncentivePayout.js';
 import { RideIncentiveSettings } from '../models/RideIncentiveSettings.js';
 import {
   decideIncentive,
+  fakeRideReason,
   incentiveSettingsProblem,
   normalizeIncentiveSettings,
 } from './incentiveRules.js';
@@ -147,7 +149,7 @@ export const promiseRideIncentive = async (ride, driverId) => {
 export const payRideIncentive = async (rideId) => {
   const settings = await getSettings();
   const ride = await Ride.findById(rideId)
-    .select('status driverId fare vehicleTypeId serviceType estimatedDistanceMeters completedAt walletSettledAt promisedIncentive')
+    .select('status driverId userId fare vehicleTypeId serviceType estimatedDistanceMeters tripDistanceMeters startedAt completedAt walletSettledAt promisedIncentive')
     .lean();
   const promised = Number(ride?.promisedIncentive || 0);
   if (!settings.enabled && promised <= 0) return 0;
@@ -162,25 +164,44 @@ export const payRideIncentive = async (rideId) => {
 
   const driver = await Driver.findById(ride.driverId).select('phone approve status deletedAt').lean();
   const day = toIstDayKey(ride.completedAt);
-  const paidToday = await RideIncentivePayout.countDocuments({
-    driverId: ride.driverId,
-    day,
-    status: { $in: ['pending', 'paid'] },
+  const [paidToday, pairPaidToday, rider] = await Promise.all([
+    RideIncentivePayout.countDocuments({
+      driverId: ride.driverId,
+      day,
+      status: { $in: ['pending', 'paid'] },
+    }),
+    ride.userId
+      ? RideIncentivePayout.countDocuments({
+        driverId: ride.driverId,
+        riderId: ride.userId,
+        day,
+        status: { $in: ['pending', 'paid'] },
+      })
+      : 0,
+    ride.userId ? User.findById(ride.userId).select('phone').lean() : null,
+  ]);
+  const rules = normalizeIncentiveSettings(settings);
+
+  // Fake-ride checks run first and apply to promised incentives too.
+  const fakeReason = fakeRideReason({
+    settings: rules,
+    ride,
+    driver,
+    riderPhone: rider?.phone || '',
+    pairPaidToday,
   });
-  const decision = promised > 0
-    ? { pay: true, amount: promised, reason: '' }
-    : decideIncentive({
-      settings: normalizeIncentiveSettings(settings),
-      ride,
-      driver,
-      paidToday,
-    });
+  const decision = fakeReason
+    ? { pay: false, amount: 0, reason: fakeReason }
+    : promised > 0
+      ? { pay: true, amount: promised, reason: '' }
+      : decideIncentive({ settings: rules, ride, driver, paidToday });
 
   let row;
   try {
     row = await RideIncentivePayout.create({
       rideId,
       driverId: ride.driverId,
+      riderId: ride.userId || null,
       vehicleTypeId: String(ride.vehicleTypeId || ''),
       day,
       fare: ride.fare || 0,
