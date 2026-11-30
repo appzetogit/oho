@@ -51,6 +51,7 @@ import {
   deleteRentalPackageType,
   deleteLanguage,
   deleteOngoingRide,
+  completeOngoingRide,
   deleteOwner,
   deleteOwnerBooking,
   deleteOwnerNeededDocument,
@@ -462,6 +463,7 @@ adminRouter.get('/admin/ride-requests', getRideRequests);
 adminRouter.get('/admin/landing-content', getAdminLandingContent);
 adminRouter.put('/admin/landing-content', saveAdminLandingContent);
 adminRouter.delete('/admin/ongoing-rides/:id', deleteOngoingRide);
+adminRouter.post('/admin/ongoing-rides/:id/complete', completeOngoingRide);
 adminRouter.get('/admin/deliveries', getDeliveries);
 adminRouter.get('/admin/trips', getIntercityTrips);
 

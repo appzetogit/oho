@@ -185,6 +185,15 @@ test('a rider and driver sharing a UPI ID is enough on its own', () => {
   );
 });
 
+test('a trip ended before the drop point earns nothing, but is not a strike', () => {
+  const off = settings({ min_trip_minutes: 0, min_driven_share: 0, max_per_rider_per_driver_per_day: 0, new_rider_days: 0, max_risk_score: 0 });
+  const reason = fakeRideReason({ settings: off, ride: { ...realTrip, endedEarlyAt: new Date() }, driver, riderPhone: '9000000099' });
+  assert.equal(reason, 'trip ended before the drop point');
+  assert.equal(isStrikeReason(reason), false);
+  // The admin close of the stuck ride used this wording; also not a strike.
+  assert.equal(isStrikeReason('trip ended before the drop point (closed by admin)'), false);
+});
+
 test('only strong fraud evidence counts as a strike', () => {
   assert.equal(isStrikeReason('driver booked the ride from their own number'), true);
   assert.equal(isStrikeReason('fake GPS app was used on this ride'), true);

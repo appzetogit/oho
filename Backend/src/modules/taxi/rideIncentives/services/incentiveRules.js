@@ -153,6 +153,13 @@ export const fakeRideReason = ({
     return 'fake GPS app was used on this ride';
   }
 
+  // Ended away from the drop point (the rider got off early). The trip is
+  // real and still completes, but it is also the way round the drop-point
+  // check, so it never earns the incentive. Not a strike.
+  if (ride.endedEarlyAt) {
+    return 'trip ended before the drop point';
+  }
+
   if (settings.min_trip_minutes > 0 && ride.startedAt && ride.completedAt) {
     const minutes = (new Date(ride.completedAt) - new Date(ride.startedAt)) / 60000;
     if (minutes < settings.min_trip_minutes) return 'trip ended too quickly';

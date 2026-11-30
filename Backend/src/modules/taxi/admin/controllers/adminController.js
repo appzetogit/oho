@@ -12,6 +12,7 @@ import { getMailConfigStatus, sendEmail } from '../../services/mailService.js';
 // Used ~40 times below but never imported: those paths threw ReferenceError
 // instead of the intended 4xx.
 import { ApiError } from '../../../../utils/ApiError.js';
+import { completeRideByAdmin } from '../../services/adminRideCompletionService.js';
 
 const PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 30_000;
 // These three public config caches all have a 30s TTL, and every one of them is
@@ -702,6 +703,10 @@ export const getIntercityTrips = asyncHandler(async (req, res) =>
 );
 export const deleteOngoingRide = asyncHandler(async (req, res) =>
   ok(res, await adminService.deleteOngoingRide(req.params.id)),
+);
+// Completes a started trip the driver cannot end, e.g. the rider got off early.
+export const completeOngoingRide = asyncHandler(async (req, res) =>
+  ok(res, await completeRideByAdmin({ rideId: req.params.id, adminId: req.auth?.sub })),
 );
 export const getVehicleTypes = asyncHandler(async (req, res) =>
   ok(res, await adminService.listVehicleTypes(req.query)),

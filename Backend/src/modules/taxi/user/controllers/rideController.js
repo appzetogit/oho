@@ -506,6 +506,7 @@ export const updateRideStatus = async (req, res) => {
     otp: req.body.otp,
     coordinates: req.body.coordinates,
     mockLocation: req.body.mockLocation === true,
+    endEarly: req.body.endEarly === true,
   });
 
   try {

@@ -249,7 +249,7 @@ export const promiseRideIncentive = async (ride, driverId) => {
 export const payRideIncentive = async (rideId) => {
   const settings = await getSettings();
   const ride = await Ride.findById(rideId)
-    .select('status driverId userId fare vehicleTypeId serviceType estimatedDistanceMeters tripDistanceMeters startedAt completedAt walletSettledAt promisedIncentive mockLocationSeenAt fraudSignals')
+    .select('status driverId userId fare vehicleTypeId serviceType estimatedDistanceMeters tripDistanceMeters startedAt completedAt walletSettledAt promisedIncentive mockLocationSeenAt fraudSignals endedEarlyAt')
     .lean();
   const promised = Number(ride?.promisedIncentive || 0);
   if (!settings.enabled && promised <= 0) return 0;

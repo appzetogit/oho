@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Filter, MoreVertical, Search, Loader2, ChevronRight, Menu, X, Eye, XCircle, FileText } from 'lucide-react';
+import { Filter, MoreVertical, Search, Loader2, ChevronRight, Menu, X, Eye, XCircle, FileText, CheckCircle2 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { adminService } from '../../services/adminService';
@@ -240,7 +240,7 @@ const handlePrintInvoice = (trip) => {
 };
 
 // Use Portal for dropdowns or handle within table row? Handling relative to table row.
-const ActionMenu = ({ row, onViewDetails, onPrintInvoice, onCancelTrip }) => {
+const ActionMenu = ({ row, onViewDetails, onPrintInvoice, onCancelTrip, onCompleteTrip }) => {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef(null);
 
@@ -256,6 +256,8 @@ const ActionMenu = ({ row, onViewDetails, onPrintInvoice, onCancelTrip }) => {
 
   const isCompleted = row.tripStatus === 'COMPLETED';
   const isCancelled = row.tripStatus === 'CANCELLED';
+  // Only a trip under way can be completed; one not started yet is cancelled.
+  const isUnderWay = row.tripStatus === 'ONGOING';
 
   return (
     <div className="relative" ref={menuRef}>
@@ -273,6 +275,14 @@ const ActionMenu = ({ row, onViewDetails, onPrintInvoice, onCancelTrip }) => {
             className="w-full text-left px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-yellow-50 hover:text-yellow-900 flex items-center gap-2"
           >
             <Eye size={14} /> View Details
+          </button>
+          <button
+            onClick={() => { setIsOpen(false); onCompleteTrip(); }}
+            disabled={!isUnderWay}
+            title={isUnderWay ? 'End this trip now, e.g. the rider got off before the drop point' : 'Only a trip under way can be completed'}
+            className="w-full text-left px-4 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 disabled:opacity-40 disabled:hover:bg-white"
+          >
+            <CheckCircle2 size={14} /> Complete Trip
           </button>
           <button
             onClick={() => { setIsOpen(false); onCancelTrip(); }}
@@ -326,6 +336,25 @@ const Trips = () => {
       )));
     } catch (err) {
       toast.error(err?.message || 'Could not cancel the trip. Nothing was changed.');
+    }
+  };
+
+  // Completes a trip the driver cannot end, usually because the rider got off
+  // before the drop point. The fare and commission are settled as normal and
+  // the driver is freed, but no ride incentive is paid.
+  const handleCompleteTrip = async (row) => {
+    const confirmed = window.confirm(
+      `Complete trip ${row.requestId} now?\n\nUse this when the rider got off before the drop point and the driver cannot end the trip. The fare (₹${Number(row.fare || 0).toFixed(0)}) and commission are settled as normal and the driver is freed. No ride incentive is paid for it. Both apps are told immediately.`
+    );
+    if (!confirmed) return;
+    try {
+      await adminService.completeOngoingRide(row.id);
+      toast.success(`Trip ${row.requestId} completed`);
+      setRows((prev) => prev.map((item) => (
+        item.id === row.id ? { ...item, tripStatus: 'COMPLETED' } : item
+      )));
+    } catch (err) {
+      toast.error(err?.message || 'Could not complete the trip. Nothing was changed.');
     }
   };
 
@@ -654,6 +683,7 @@ const Trips = () => {
                           onViewDetails={() => setSelectedTrip(row)}
                           onPrintInvoice={() => handlePrintInvoice(row)}
                           onCancelTrip={() => handleCancelTrip(row)}
+                          onCompleteTrip={() => handleCompleteTrip(row)}
                         />
                       </td>
                     </tr>

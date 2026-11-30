@@ -353,6 +353,20 @@ const rideSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Set when the trip was ended before reaching the drop point: the rider
+    // got off early. Such a trip completes normally but earns no incentive.
+    endedEarlyAt: {
+      type: Date,
+      default: null,
+    },
+    endedEarlyBy: {
+      type: String, // 'driver', or 'admin:<adminId>'
+      default: '',
+    },
+    endedEarlyDistanceMeters: {
+      type: Number, // how far from the drop point, when known
+      default: null,
+    },
     // Inputs to the incentive fraud score (services/rideRiskSignals.js).
     // Networks are IPv4 addresses or IPv6 /64 prefixes, never full IPv6.
     fraudSignals: {

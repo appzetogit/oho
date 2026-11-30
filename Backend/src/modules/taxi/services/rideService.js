@@ -1777,6 +1777,32 @@ const DROP_COMPLETION_RADIUS_METERS = (() => {
 // A location older than this says nothing about where the driver is now.
 const DROP_LOCATION_MAX_AGE_MS = 2 * 60 * 1000;
 
+/** The driver's current position: the one sent with the request, else a recent live fix. */
+const currentDriverCoordinates = (ride, reportedCoordinates) => {
+  if (reportedCoordinates) {
+    try {
+      return normalizePoint(reportedCoordinates, 'coordinates');
+    } catch {
+      // Fall back to the live fix below.
+    }
+  }
+  const last = ride.lastDriverLocation;
+  const lastAt = last?.updatedAt ? new Date(last.updatedAt).getTime() : 0;
+  if (Array.isArray(last?.coordinates) && last.coordinates.length === 2 && Date.now() - lastAt <= DROP_LOCATION_MAX_AGE_MS) {
+    return [...last.coordinates];
+  }
+  return null;
+};
+
+/** Metres from the drop point, or null when it cannot be told. */
+const distanceFromDrop = (ride, reportedCoordinates) => {
+  const drop = ride.dropLocation?.coordinates;
+  const here = currentDriverCoordinates(ride, reportedCoordinates);
+  if (!here || !Array.isArray(drop) || drop.length !== 2) return null;
+  const distance = haversineMeters(here, [...drop]);
+  return Number.isFinite(distance) ? Math.round(distance) : null;
+};
+
 const assertDriverNearDrop = (ride, reportedCoordinates) => {
   if (DROP_COMPLETION_RADIUS_METERS <= 0) return;
   // Website bookings carry a placeholder point (the form has no map), so their
@@ -1786,32 +1812,23 @@ const assertDriverNearDrop = (ride, reportedCoordinates) => {
   const drop = ride.dropLocation?.coordinates;
   if (!Array.isArray(drop) || drop.length !== 2) return;
 
-  let driverCoordinates = null;
-  if (reportedCoordinates) {
-    try {
-      driverCoordinates = normalizePoint(reportedCoordinates, 'coordinates');
-    } catch {
-      driverCoordinates = null;
-    }
-  }
-  if (!driverCoordinates) {
-    const last = ride.lastDriverLocation;
-    const lastAt = last?.updatedAt ? new Date(last.updatedAt).getTime() : 0;
-    if (Array.isArray(last?.coordinates) && last.coordinates.length === 2 && Date.now() - lastAt <= DROP_LOCATION_MAX_AGE_MS) {
-      driverCoordinates = [...last.coordinates];
-    }
-  }
-
-  if (!driverCoordinates) {
-    throw new ApiError(409, 'Your live location is not reaching us. Turn on GPS and try again at the drop point.');
-  }
-
-  const distance = haversineMeters(driverCoordinates, [...drop]);
-  if (!Number.isFinite(distance)) return;
-  if (distance > DROP_COMPLETION_RADIUS_METERS) {
+  if (!currentDriverCoordinates(ride, reportedCoordinates)) {
     throw new ApiError(
       409,
-      `You are ${Math.round(distance)} m from the drop point. Reach the drop location to end the ride.`,
+      'Your live location is not reaching us. Turn on GPS and try again at the drop point.',
+      { code: 'LOCATION_UNAVAILABLE', canEndEarly: true },
+    );
+  }
+
+  const distance = distanceFromDrop(ride, reportedCoordinates);
+  if (distance === null) return;
+  if (distance > DROP_COMPLETION_RADIUS_METERS) {
+    // A rider getting off early is normal: the app can then end the trip
+    // early (endEarly), which completes it without the ride incentive.
+    throw new ApiError(
+      409,
+      `You are ${distance} m from the drop point. Reach the drop location, or end the trip early if the rider got off.`,
+      { code: 'AWAY_FROM_DROP', distanceMeters: distance, canEndEarly: true },
     );
   }
 };
@@ -1824,6 +1841,11 @@ export const updateRideLifecycle = async ({
   otp,
   coordinates = null,
   mockLocation = false,
+  // The rider got off before the drop point. Skips the drop-point check; the
+  // trip completes normally but earns no incentive. Only for completing.
+  endEarly = false,
+  // Who ended it early, when an admin closes the ride ('admin:<id>').
+  endedEarlyBy = 'driver',
 }) => {
   const config = rideStatusConfig[nextStatus];
 
@@ -1849,8 +1871,13 @@ export const updateRideLifecycle = async ({
     throw new ApiError(409, `Ride cannot move from ${ride.liveStatus} to ${nextStatus}`);
   }
 
-  // "Arrived at destination" and "complete" both need the driver at the drop.
-  if (nextStatus === RIDE_LIVE_STATUS.ARRIVED || nextStatus === RIDE_LIVE_STATUS.COMPLETED) {
+  // "Arrived at destination" and "complete" both need the driver at the drop,
+  // unless the trip is being ended early because the rider got off.
+  if (endEarly === true && nextStatus === RIDE_LIVE_STATUS.COMPLETED) {
+    ride.endedEarlyAt = new Date();
+    ride.endedEarlyBy = String(endedEarlyBy || 'driver');
+    ride.endedEarlyDistanceMeters = distanceFromDrop(ride, coordinates);
+  } else if (nextStatus === RIDE_LIVE_STATUS.ARRIVED || nextStatus === RIDE_LIVE_STATUS.COMPLETED) {
     assertDriverNearDrop(ride, coordinates);
   }
 
