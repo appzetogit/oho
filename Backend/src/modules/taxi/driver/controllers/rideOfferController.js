@@ -9,6 +9,7 @@ import {
 } from '../../services/dispatchService.js';
 import { acceptRideAssignment, getRideRoom } from '../../services/rideService.js';
 import { estimateOfferEarnings } from '../../rideIncentives/services/incentiveService.js';
+import { clientIpFromHeaders, recordAcceptSignals } from '../../services/rideRiskSignals.js';
 
 /**
  * Offers this driver was dispatched but has not answered yet.
@@ -138,6 +139,8 @@ export const acceptRideOffer = asyncHandler(async (req, res) => {
   // Same service the socket `acceptRide` uses: first accept wins, later ones
   // get a 409 the card logs and the app recovers from on open.
   const ride = await acceptRideAssignment({ rideId: req.params.rideId, driverId: req.auth.sub });
+  // For the incentive fraud score. Not awaited: it never throws.
+  recordAcceptSignals(ride._id, req.auth.sub, clientIpFromHeaders(req.headers, req.ip));
   await notifyRideAccepted(ride);
   ok(res, {
     rideId: String(ride._id),

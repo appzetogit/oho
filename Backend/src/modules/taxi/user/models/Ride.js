@@ -353,6 +353,20 @@ const rideSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Inputs to the incentive fraud score (services/rideRiskSignals.js).
+    // Networks are IPv4 addresses or IPv6 /64 prefixes, never full IPv6.
+    fraudSignals: {
+      type: new mongoose.Schema(
+        {
+          bookingNetwork: { type: String, default: '' },
+          acceptNetwork: { type: String, default: '' },
+          // Driver's distance from the pickup at the moment they accepted.
+          acceptDistanceMeters: { type: Number, default: null },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     // Waiting charge at pickup added to the fare at completion, if any.
     waitingCharge: {
       type: new mongoose.Schema(

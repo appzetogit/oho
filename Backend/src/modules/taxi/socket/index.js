@@ -32,6 +32,7 @@ import { authorizeRideRoomAccess } from './middleware/rideRoomAuth.js';
 import { attachSocketAuth } from './middleware/socketAuth.js';
 import { clearDriverRoute } from './services/driverRouteService.js';
 import { consumeScopedRateLimit } from '../middlewares/rateLimitMiddleware.js';
+import { clientIpFromHeaders, recordAcceptSignals } from '../services/rideRiskSignals.js';
 
 const DRIVER_LOCATION_WRITE_MIN_DISTANCE_METERS = 25;
 const DRIVER_LOCATION_WRITE_MAX_INTERVAL_MS = 15000;
@@ -324,6 +325,12 @@ export const configureTaxiSocketServer = async (httpServer) => {
 
         // First successful transaction wins; later accepts are rejected by the service layer.
         const ride = await acceptRideAssignment({ rideId, driverId: identity.sub });
+        // For the incentive fraud score. Not awaited: it never throws.
+        recordAcceptSignals(
+          ride._id,
+          identity.sub,
+          clientIpFromHeaders(socket.handshake.headers || {}, socket.handshake.address),
+        );
         joinRideRoom(socket, ride._id);
         await notifyRideAccepted(ride);
 

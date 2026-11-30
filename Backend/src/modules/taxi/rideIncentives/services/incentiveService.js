@@ -12,6 +12,7 @@ import { RideIncentiveSettings } from '../models/RideIncentiveSettings.js';
 import {
   decideIncentive,
   fakeRideReason,
+  rideRiskScore,
   incentiveSettingsProblem,
   normalizeIncentiveSettings,
 } from './incentiveRules.js';
@@ -149,7 +150,7 @@ export const promiseRideIncentive = async (ride, driverId) => {
 export const payRideIncentive = async (rideId) => {
   const settings = await getSettings();
   const ride = await Ride.findById(rideId)
-    .select('status driverId userId fare vehicleTypeId serviceType estimatedDistanceMeters tripDistanceMeters startedAt completedAt walletSettledAt promisedIncentive mockLocationSeenAt')
+    .select('status driverId userId fare vehicleTypeId serviceType estimatedDistanceMeters tripDistanceMeters startedAt completedAt walletSettledAt promisedIncentive mockLocationSeenAt fraudSignals')
     .lean();
   const promised = Number(ride?.promisedIncentive || 0);
   if (!settings.enabled && promised <= 0) return 0;
@@ -164,7 +165,7 @@ export const payRideIncentive = async (rideId) => {
 
   const driver = await Driver.findById(ride.driverId).select('phone approve status deletedAt').lean();
   const day = toIstDayKey(ride.completedAt);
-  const [paidToday, pairPaidToday, pairPaidEver, rider] = await Promise.all([
+  const [paidToday, pairPaidToday, pairPaidEver, rider, riderHistory] = await Promise.all([
     RideIncentivePayout.countDocuments({
       driverId: ride.driverId,
       day,
@@ -186,8 +187,21 @@ export const payRideIncentive = async (rideId) => {
       })
       : 0,
     ride.userId ? User.findById(ride.userId).select('phone createdAt').lean() : null,
+    // Every completed ride of this rider, and with how many different drivers.
+    ride.userId
+      ? Ride.aggregate([
+        { $match: { userId: new mongoose.Types.ObjectId(String(ride.userId)), status: 'completed' } },
+        { $group: { _id: null, rides: { $sum: 1 }, drivers: { $addToSet: '$driverId' } } },
+      ]).then(([row]) => ({ rides: row?.rides || 0, drivers: row?.drivers?.length || 0 }))
+      : { rides: 0, drivers: 0 },
   ]);
   const rules = normalizeIncentiveSettings(settings);
+  const riskInputs = {
+    riderCreatedAt: rider?.createdAt || null,
+    riderCompletedRides: riderHistory.rides,
+    riderDistinctDrivers: riderHistory.drivers,
+  };
+  const risk = rideRiskScore({ settings: rules, ride, ...riskInputs });
 
   // Fake-ride checks run first and apply to promised incentives too.
   const fakeReason = fakeRideReason({
@@ -195,9 +209,9 @@ export const payRideIncentive = async (rideId) => {
     ride,
     driver,
     riderPhone: rider?.phone || '',
-    riderCreatedAt: rider?.createdAt || null,
     pairPaidToday,
     pairPaidEver,
+    ...riskInputs,
   });
   const decision = fakeReason
     ? { pay: false, amount: 0, reason: fakeReason }
@@ -218,6 +232,8 @@ export const payRideIncentive = async (rideId) => {
       amount: decision.amount,
       status: decision.pay ? 'pending' : 'skipped',
       reason: decision.reason,
+      riskScore: risk.score,
+      riskSignals: risk.signals,
     });
   } catch (error) {
     if (error?.code === 11000) return 0; // someone else got to this ride first

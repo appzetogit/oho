@@ -8,6 +8,7 @@ import {
   incentiveHoldStart,
   incentiveSettingsProblem,
   normalizeIncentiveSettings,
+  rideRiskScore,
   withdrawableBalance,
 } from '../services/incentiveRules.js';
 
@@ -138,6 +139,37 @@ test('recent incentives are held back from withdrawal', () => {
   // Spent below the held amount (commission came off it): nothing to withdraw.
   assert.equal(withdrawableBalance(100, 228), 0);
   assert.equal(withdrawableBalance(150, 0), 150);
+});
+
+test('fraud score adds up soft signals; one alone never blocks', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const s = settings();
+  const score = (ride, extra = {}) => rideRiskScore({ settings: s, ride: { ...realTrip, ...ride }, ...extra });
+  const homeWifi = { bookingNetwork: '49.36.10.20', acceptNetwork: '49.36.10.20' };
+
+  assert.deepEqual(score({}), { score: 0, signals: [] });
+  // Same connection alone (could be a shared mobile network): 50, below 60.
+  assert.equal(score({ fraudSignals: homeWifi }).score, 50);
+  assert.equal(fakeRideReason({ settings: s, ride: { ...realTrip, fraudSignals: homeWifi }, driver, riderPhone: '9000000099' }), '');
+  // Driver waiting at a stand where a regular rider walks up: 25, fine.
+  assert.equal(score({ fraudSignals: { acceptDistanceMeters: 15 } }).score, 25);
+  // The self-booking pattern: same Wi-Fi + driver already at the "pickup".
+  const atHome = { ...homeWifi, acceptDistanceMeters: 10 };
+  assert.deepEqual(score({ fraudSignals: atHome }), { score: 75, signals: ['same_network', 'driver_at_pickup'] });
+  assert.match(
+    fakeRideReason({ settings: s, ride: { ...realTrip, fraudSignals: atHome }, driver, riderPhone: '9000000099' }),
+    /^high fraud risk \(75: same_network, driver_at_pickup\)$/,
+  );
+  // Fresh account that only ever rides this one driver, met at the pickup.
+  const fresh = new Date(realTrip.completedAt.getTime() - day);
+  assert.equal(score({ fraudSignals: { acceptDistanceMeters: 5 } }, {
+    riderCreatedAt: fresh, riderCompletedRides: 3, riderDistinctDrivers: 1,
+  }).score, 60);
+  // Different networks never count, nor do missing ones.
+  assert.equal(score({ fraudSignals: { bookingNetwork: '1.2.3.4', acceptNetwork: '5.6.7.8' } }).score, 0);
+  assert.equal(score({ fraudSignals: { bookingNetwork: '', acceptNetwork: '' } }).score, 0);
+  // Switched off with 0.
+  assert.equal(fakeRideReason({ settings: settings({ max_risk_score: 0 }), ride: { ...realTrip, fraudSignals: atHome }, driver, riderPhone: '9000000099' }), '');
 });
 
 test('fake-ride guard defaults', () => {

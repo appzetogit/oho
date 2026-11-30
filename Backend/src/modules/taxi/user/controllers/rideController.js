@@ -37,6 +37,7 @@ import { getTipSettings } from '../../services/appSettingsService.js';
 import { matchDrivers } from '../../services/matchingService.js';
 import { Ride } from '../models/Ride.js';
 import { UserWallet } from '../models/UserWallet.js';
+import { clientIpFromHeaders, recordBookingSignals } from '../../services/rideRiskSignals.js';
 
 const EARTH_RADIUS_METERS = 6371000;
 const AVERAGE_CITY_SPEED_KMPH = 24;
@@ -421,6 +422,10 @@ export const createRide = async (req, res) => {
     userMaxBidFare,
     bidStepAmount,
   });
+
+  // Where the booking came from, for the incentive fraud score. Not awaited:
+  // it never throws and must not delay the booking.
+  recordBookingSignals(ride._id, clientIpFromHeaders(req.headers, req.ip));
 
   await startDispatchFlow(ride);
 

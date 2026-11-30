@@ -40,7 +40,46 @@ export const normalizeIncentiveSettings = (raw = {}) => ({
   // fake ride spotted after the fact can still be taken back. They count
   // towards the balance for everything else (commission, going online).
   incentive_hold_days: Math.max(0, Number(raw.incentive_hold_days ?? 2) || 0),
+  // A ride whose fraud score (rideRiskScore) reaches this earns nothing. 0 = off.
+  max_risk_score: Math.max(0, Number(raw.max_risk_score ?? 60) || 0),
 });
+
+/**
+ * Soft fraud signals, each worth points. None is proof alone: mobile networks
+ * share public addresses between strangers, and auto drivers wait at stands
+ * where riders walk up and book. Together they mark the pattern of a driver
+ * booking themselves from a second phone at home.
+ */
+export const RISK_WEIGHTS = Object.freeze({
+  same_network: 50, // booked and accepted from the same internet connection
+  driver_at_pickup: 25, // driver was already at the pickup when they accepted
+  new_rider_account: 15, // rider account younger than new_rider_days
+  rider_only_uses_this_driver: 20, // 2+ rides, every one with this driver
+});
+const DRIVER_AT_PICKUP_METERS = 40;
+
+export const rideRiskScore = ({
+  settings,
+  ride,
+  riderCreatedAt = null,
+  riderCompletedRides = 0,
+  riderDistinctDrivers = 0,
+}) => {
+  const signals = [];
+  const fraud = ride?.fraudSignals || {};
+
+  if (fraud.bookingNetwork && fraud.bookingNetwork === fraud.acceptNetwork) signals.push('same_network');
+  if (Number.isFinite(fraud.acceptDistanceMeters) && fraud.acceptDistanceMeters <= DRIVER_AT_PICKUP_METERS) {
+    signals.push('driver_at_pickup');
+  }
+  if (settings.new_rider_days > 0 && riderCreatedAt && ride?.completedAt
+    && new Date(ride.completedAt) - new Date(riderCreatedAt) < settings.new_rider_days * 24 * 60 * 60 * 1000) {
+    signals.push('new_rider_account');
+  }
+  if (riderCompletedRides >= 2 && riderDistinctDrivers === 1) signals.push('rider_only_uses_this_driver');
+
+  return { score: signals.reduce((sum, key) => sum + RISK_WEIGHTS[key], 0), signals };
+};
 
 /** Start of the hold window: incentives paid after this are not withdrawable. */
 export const incentiveHoldStart = (holdDays, now = new Date()) =>
@@ -72,6 +111,8 @@ export const fakeRideReason = ({
   riderCreatedAt = null,
   pairPaidToday = 0,
   pairPaidEver = 0,
+  riderCompletedRides = 0,
+  riderDistinctDrivers = 0,
 }) => {
   const driverDigits = lastTenDigits(driver?.phone);
   if (driverDigits.length === 10 && driverDigits === lastTenDigits(riderPhone)) {
@@ -103,6 +144,13 @@ export const fakeRideReason = ({
     const accountAgeMs = new Date(ride.completedAt) - new Date(riderCreatedAt);
     if (accountAgeMs < settings.new_rider_days * 24 * 60 * 60 * 1000) {
       return 'new rider account reused with the same driver';
+    }
+  }
+
+  if (settings.max_risk_score > 0) {
+    const risk = rideRiskScore({ settings, ride, riderCreatedAt, riderCompletedRides, riderDistinctDrivers });
+    if (risk.score >= settings.max_risk_score) {
+      return `high fraud risk (${risk.score}: ${risk.signals.join(', ')})`;
     }
   }
 

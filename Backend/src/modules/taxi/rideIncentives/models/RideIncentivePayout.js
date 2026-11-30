@@ -28,6 +28,9 @@ const rideIncentivePayoutSchema = new mongoose.Schema(
     amount: { type: Number, default: 0 },
     status: { type: String, enum: ['pending', 'paid', 'skipped', 'failed'], required: true },
     reason: { type: String, default: '' },
+    // Fraud score at decision time and the signals behind it, for review.
+    riskScore: { type: Number, default: 0 },
+    riskSignals: { type: [String], default: [] },
     walletTransactionId: { type: mongoose.Schema.Types.ObjectId, default: null },
     paidAt: { type: Date, default: null },
     error: { type: String, default: '' },
