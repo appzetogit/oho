@@ -1816,7 +1816,15 @@ const assertDriverNearDrop = (ride, reportedCoordinates) => {
   }
 };
 
-export const updateRideLifecycle = async ({ rideId, driverId, nextStatus, paymentMethod, otp, coordinates = null }) => {
+export const updateRideLifecycle = async ({
+  rideId,
+  driverId,
+  nextStatus,
+  paymentMethod,
+  otp,
+  coordinates = null,
+  mockLocation = false,
+}) => {
   const config = rideStatusConfig[nextStatus];
 
   if (!config) {
@@ -1827,6 +1835,14 @@ export const updateRideLifecycle = async ({ rideId, driverId, nextStatus, paymen
 
   if (!ride) {
     throw new ApiError(404, 'Assigned ride not found');
+  }
+
+  // The driver app reports when Android says its GPS fix is fake. Recorded
+  // straight away, so it sticks even if this request is then refused.
+  if (mockLocation === true && !ride.mockLocationSeenAt) {
+    ride.mockLocationSeenAt = new Date();
+    await Ride.updateOne({ _id: ride._id, mockLocationSeenAt: null }, { $set: { mockLocationSeenAt: ride.mockLocationSeenAt } });
+    console.warn(`[fake-gps] driver ${String(driverId)} reported a mock location on ride ${String(ride._id)} (${nextStatus})`);
   }
 
   if (!config.allowedCurrent.includes(ride.liveStatus)) {

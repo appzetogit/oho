@@ -101,6 +101,14 @@ test('fake-ride guards can be turned off with 0', () => {
   assert.equal(fakeRideReason({ settings: off, ride: fake, driver, riderPhone: '9000000001' }), 'driver booked the ride from their own number');
 });
 
+test('a ride where the app reported fake GPS earns nothing, even with guards off', () => {
+  const off = settings({ min_trip_minutes: 0, min_driven_share: 0, max_per_rider_per_driver_per_day: 0, new_rider_days: 0 });
+  assert.equal(
+    fakeRideReason({ settings: off, ride: { ...realTrip, mockLocationSeenAt: new Date() }, driver, riderPhone: '9000000099' }),
+    'fake GPS app was used on this ride',
+  );
+});
+
 test('a new rider account earns a driver the incentive only once', () => {
   const day = 24 * 60 * 60 * 1000;
   const reason = (args) => fakeRideReason({ settings: settings(), ride: realTrip, driver, riderPhone: '9000000099', ...args });

@@ -347,6 +347,12 @@ const rideSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+    // First time the driver app reported its GPS fix as coming from a fake-GPS
+    // (mock location) app during this ride. Such a ride earns no incentive.
+    mockLocationSeenAt: {
+      type: Date,
+      default: null,
+    },
     // Waiting charge at pickup added to the fare at completion, if any.
     waitingCharge: {
       type: new mongoose.Schema(

@@ -500,6 +500,7 @@ export const updateRideStatus = async (req, res) => {
     paymentMethod: req.body.paymentMethod,
     otp: req.body.otp,
     coordinates: req.body.coordinates,
+    mockLocation: req.body.mockLocation === true,
   });
 
   try {

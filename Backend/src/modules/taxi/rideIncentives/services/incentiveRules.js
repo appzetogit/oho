@@ -66,6 +66,11 @@ export const fakeRideReason = ({
     return 'driver booked the ride from their own number';
   }
 
+  // Android told the driver app its position came from a fake-GPS app.
+  if (ride.mockLocationSeenAt) {
+    return 'fake GPS app was used on this ride';
+  }
+
   if (settings.min_trip_minutes > 0 && ride.startedAt && ride.completedAt) {
     const minutes = (new Date(ride.completedAt) - new Date(ride.startedAt)) / 60000;
     if (minutes < settings.min_trip_minutes) return 'trip ended too quickly';
