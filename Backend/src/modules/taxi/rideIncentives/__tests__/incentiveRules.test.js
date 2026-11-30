@@ -5,8 +5,10 @@ import {
   decideIncentive,
   fakeRideReason,
   incentiveAmount,
+  incentiveHoldStart,
   incentiveSettingsProblem,
   normalizeIncentiveSettings,
+  withdrawableBalance,
 } from '../services/incentiveRules.js';
 
 const BIKE = 'bike-id';
@@ -124,6 +126,18 @@ test('a new rider account earns a driver the incentive only once', () => {
   assert.equal(fakeRideReason({
     settings: settings({ new_rider_days: 0 }), ride: realTrip, driver, riderPhone: '9000000099', riderCreatedAt: oneDayOld, pairPaidEver: 3,
   }), '');
+});
+
+test('recent incentives are held back from withdrawal', () => {
+  const now = new Date('2026-11-30T12:00:00Z');
+  assert.equal(normalizeIncentiveSettings({}).incentive_hold_days, 2);
+  assert.equal(incentiveHoldStart(2, now).toISOString(), '2026-11-28T12:00:00.000Z');
+  assert.equal(incentiveHoldStart(0, now), null);
+  // ₹320 balance with ₹228 of this week's incentives on hold.
+  assert.equal(withdrawableBalance(320, 228), 92);
+  // Spent below the held amount (commission came off it): nothing to withdraw.
+  assert.equal(withdrawableBalance(100, 228), 0);
+  assert.equal(withdrawableBalance(150, 0), 150);
 });
 
 test('fake-ride guard defaults', () => {

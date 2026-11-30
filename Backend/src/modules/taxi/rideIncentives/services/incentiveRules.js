@@ -36,7 +36,19 @@ export const normalizeIncentiveSettings = (raw = {}) => ({
   // their first days. (A plain "no incentive for new accounts" rule was
   // measured on live data and would have blocked a third of genuine rides.)
   new_rider_days: Math.max(0, Number(raw.new_rider_days ?? 3) || 0),
+  // Incentives paid in the last this-many days cannot be withdrawn yet, so a
+  // fake ride spotted after the fact can still be taken back. They count
+  // towards the balance for everything else (commission, going online).
+  incentive_hold_days: Math.max(0, Number(raw.incentive_hold_days ?? 2) || 0),
 });
+
+/** Start of the hold window: incentives paid after this are not withdrawable. */
+export const incentiveHoldStart = (holdDays, now = new Date()) =>
+  holdDays > 0 ? new Date(now.getTime() - holdDays * 24 * 60 * 60 * 1000) : null;
+
+/** What may be withdrawn now: the balance less incentives still on hold. */
+export const withdrawableBalance = (balance, heldIncentive) =>
+  Math.max(0, Math.round(((Number(balance) || 0) - Math.max(0, Number(heldIncentive) || 0)) * 100) / 100);
 
 // Below this, tracked distance is GPS noise rather than a trip.
 const MIN_DRIVEN_METERS = 200;

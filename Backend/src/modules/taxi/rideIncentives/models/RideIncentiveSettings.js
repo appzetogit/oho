@@ -33,6 +33,7 @@ const rideIncentiveSettingsSchema = new mongoose.Schema(
     min_driven_share: { type: Number, default: 0.3, min: 0, max: 1 },
     max_per_rider_per_driver_per_day: { type: Number, default: 2, min: 0 },
     new_rider_days: { type: Number, default: 3, min: 0 },
+    incentive_hold_days: { type: Number, default: 2, min: 0 },
     startsAt: { type: Date, default: null },
     updatedBy: { type: String, default: '' },
   },

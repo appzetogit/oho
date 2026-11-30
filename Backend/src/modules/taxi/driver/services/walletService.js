@@ -7,6 +7,13 @@ import { Driver } from '../models/Driver.js';
 import { WalletTransaction } from '../models/WalletTransaction.js';
 import { Ride } from '../../user/models/Ride.js';
 import { getWalletSettings } from '../../services/appSettingsService.js';
+import { RideIncentivePayout } from '../../rideIncentives/models/RideIncentivePayout.js';
+import { RideIncentiveSettings } from '../../rideIncentives/models/RideIncentiveSettings.js';
+import {
+  incentiveHoldStart,
+  normalizeIncentiveSettings,
+  withdrawableBalance,
+} from '../../rideIncentives/services/incentiveRules.js';
 
 const normalizeAmount = (value, fieldName = 'amount') => {
   const amount = Number(value);
@@ -188,12 +195,43 @@ const getWalletSnapshot = async (driver) => {
   };
 };
 
+/**
+ * Ride incentives paid to this driver that are still inside the hold window,
+ * and so cannot be withdrawn yet. 0 when the hold is switched off.
+ */
+export const getHeldIncentive = async (driverId, now = new Date()) => {
+  if (!driverId) return { amount: 0, holdDays: 0 };
+  const settings = normalizeIncentiveSettings(
+    (await RideIncentiveSettings.findOne({ key: 'ride_incentive' }).lean()) || {},
+  );
+  const holdDays = settings.incentive_hold_days;
+  const since = incentiveHoldStart(holdDays, now);
+  if (!since) return { amount: 0, holdDays: 0 };
+
+  const [row] = await RideIncentivePayout.aggregate([
+    {
+      $match: {
+        driverId: new mongoose.Types.ObjectId(String(driverId)),
+        status: 'paid',
+        paidAt: { $gte: since },
+      },
+    },
+    { $group: { _id: null, total: { $sum: '$amount' } } },
+  ]);
+  return { amount: Math.round((Number(row?.total) || 0) * 100) / 100, holdDays };
+};
+
 export const serializeDriverWallet = async (driver) => {
   const wallet = await getWalletSnapshot(driver);
   const isBelowMinimumBalance = wallet.balance < wallet.minimumBalanceForOrders;
+  // Best effort: if this lookup fails the wallet still loads, with nothing held.
+  const held = await getHeldIncentive(driver?._id).catch(() => ({ amount: 0, holdDays: 0 }));
 
   return {
     balance: wallet.balance,
+    heldIncentiveAmount: held.amount,
+    incentiveHoldDays: held.holdDays,
+    withdrawableBalance: withdrawableBalance(wallet.balance, held.amount),
     cashLimit: wallet.cashLimit,
     minimumBalanceForOrders: wallet.minimumBalanceForOrders,
     availableForOrders: wallet.availableForOrders,

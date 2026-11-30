@@ -6291,6 +6291,17 @@ export const createDriverWithdrawalRequest = async (req, res) => {
     throw new ApiError(400, "Withdrawal amount cannot exceed current balance");
   }
 
+  // Recent ride incentives are held for a couple of days so a fake ride found
+  // later can still be taken back before the money leaves the platform.
+  if (amount > Number(wallet.withdrawableBalance ?? wallet.balance ?? 0)) {
+    throw new ApiError(
+      400,
+      `₹${Number(wallet.heldIncentiveAmount || 0).toFixed(0)} of your balance is recent ride incentive, `
+        + `which can be withdrawn ${Number(wallet.incentiveHoldDays || 0)} days after it was paid. `
+        + `You can withdraw up to ₹${Number(wallet.withdrawableBalance || 0).toFixed(0)} now.`,
+    );
+  }
+
   const pendingRequest = await WithdrawalRequest.findOne({
     driver_id: req.auth.sub,
     amount,
