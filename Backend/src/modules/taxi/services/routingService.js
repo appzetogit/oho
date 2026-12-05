@@ -83,6 +83,70 @@ const fetchFromOsrm = async (points) => {
   }
 };
 
+const OSRM_TABLE_ENDPOINT = 'https://router.project-osrm.org/table/v1/driving';
+const MAX_TABLE_ORIGINS = 50;
+
+/// Road distance and drive time from each origin to one destination, in a
+/// single request — one call per ride offer, however many drivers it goes to,
+/// instead of one route lookup per driver.
+///
+/// `origins` are [lng, lat] pairs (GeoJSON order, as stored on drivers);
+/// `destination` likewise. Resolves to an array the same length as `origins`,
+/// holding `{ distanceMeters, durationMinutes }` or null for an origin the
+/// router could not place. Resolves to null as a whole when the lookup fails
+/// or takes longer than `timeoutMs`: callers fall back to straight-line
+/// distance rather than hold a ride offer up.
+export const resolveRoadDistancesTo = async ({ origins = [], destination, timeoutMs = 2500 }) => {
+  const isPair = (point) =>
+    Array.isArray(point) && point.length === 2 && point.every((value) => Number.isFinite(Number(value)));
+
+  if (!isPair(destination) || !origins.length) return null;
+
+  const usable = origins.slice(0, MAX_TABLE_ORIGINS).map((point) => (isPair(point) ? point : null));
+  const indexed = usable
+    .map((point, index) => ({ point, index }))
+    .filter((entry) => entry.point);
+  if (!indexed.length) return null;
+
+  const coords = [...indexed.map((entry) => entry.point), destination]
+    .map(([lng, lat]) => `${Number(lng)},${Number(lat)}`)
+    .join(';');
+  const destinationIndex = indexed.length;
+  const sources = indexed.map((_, index) => index).join(';');
+  const url = `${OSRM_TABLE_ENDPOINT}/${coords}?sources=${sources}&destinations=${destinationIndex}&annotations=distance,duration`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`routing provider responded ${response.status}`);
+
+    const body = await response.json();
+    if (body?.code !== 'Ok' || !Array.isArray(body.distances) || !Array.isArray(body.durations)) {
+      throw new Error(`routing provider returned ${body?.code || 'no table'}`);
+    }
+
+    const results = usable.map(() => null);
+    indexed.forEach((entry, row) => {
+      const distance = Number(body.distances[row]?.[0]);
+      const duration = Number(body.durations[row]?.[0]);
+      if (Number.isFinite(distance) && Number.isFinite(duration)) {
+        results[entry.index] = {
+          distanceMeters: Math.round(distance),
+          durationMinutes: Number((duration / 60).toFixed(1)),
+        };
+      }
+    });
+    return results;
+  } catch (error) {
+    console.warn('[routing] could not resolve road distances:', error?.message || error);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 /// Resolves the road route, or null when nothing could be resolved.
 ///
 /// Null is a legitimate answer the callers honour: both apps draw an honest

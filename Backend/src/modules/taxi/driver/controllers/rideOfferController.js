@@ -6,7 +6,9 @@ import {
   getSocketServer,
   markDriverRejectedFromDispatch,
   notifyRideAccepted,
+  resolvePickupLegs,
 } from '../../services/dispatchService.js';
+import { Driver } from '../models/Driver.js';
 import { acceptRideAssignment, getRideRoom } from '../../services/rideService.js';
 import { estimateOfferEarnings } from '../../rideIncentives/services/incentiveService.js';
 import { clientIpFromHeaders, recordAcceptSignals } from '../../services/rideRiskSignals.js';
@@ -56,6 +58,16 @@ export const getPendingRideOffers = asyncHandler(async (req, res) => {
     return [String(ride._id), amounts.get(driverId)];
   })));
 
+  // How far this driver is from each pickup, by road — same as the socket
+  // offer, so a card opened from the push shows the same numbers.
+  const driver = liveRides.length
+    ? await Driver.findById(driverId).select('location').lean().catch(() => null)
+    : null;
+  const pickupLegs = new Map(await Promise.all(liveRides.map(async (ride) => {
+    const legs = driver ? await resolvePickupLegs(ride, [driver]).catch(() => new Map()) : new Map();
+    return [String(ride._id), legs.get(driverId) || null];
+  })));
+
   const offers = liveRides
     .map((ride) => {
       const rider = ride.userId && typeof ride.userId === 'object' ? ride.userId : {};
@@ -93,6 +105,9 @@ export const getPendingRideOffers = asyncHandler(async (req, res) => {
         scheduledAt: ride.scheduledAt || null,
         estimatedDistanceMeters: ride.estimatedDistanceMeters || 0,
         estimatedDurationMinutes: ride.estimatedDurationMinutes || 0,
+        pickupDistanceMeters: pickupLegs.get(String(ride._id))?.distanceMeters ?? null,
+        pickupDurationMinutes: pickupLegs.get(String(ride._id))?.durationMinutes ?? null,
+        pickupDistanceSource: pickupLegs.get(String(ride._id))?.source || null,
         vehicleTypeId: ride.vehicleTypeId ? String(ride.vehicleTypeId) : null,
         vehicleTypeIds: (ride.dispatchVehicleTypeIds || []).map(String),
         vehicleIconType: ride.vehicleIconType || '',

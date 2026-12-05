@@ -21,6 +21,7 @@ import { sendPushNotificationToEntities } from './pushNotificationService.js';
 import { estimateOfferEarnings } from '../rideIncentives/services/incentiveService.js';
 import { notifyRideCancelledByUser } from './rideNotificationService.js';
 import { isSamePhone, withoutSelfBookedDrivers } from './selfBookingGuard.js';
+import { resolveRoadDistancesTo } from './routingService.js';
 
 const activeDispatches = new Map();
 let ioInstance = null;
@@ -61,6 +62,41 @@ const distanceBetweenCoordsMeters = (from, to) => {
     + Math.cos(toRadians(fromLat)) * Math.cos(toRadians(toLat)) * Math.sin(dLng / 2) ** 2;
 
   return EARTH_RADIUS_M * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+/// How far each driver is from the pickup, keyed by driver id.
+///
+/// The offer used to give drivers only the trip length (pickup to drop), and
+/// the trip screen then showed a straight line to the pickup. Where roads
+/// detour — a river, a railway, one-way streets — a driver accepted a pickup
+/// "1.4 km away" that Google Maps then routed as 4.3 km, and cancelled. This
+/// asks the router once for every driver in the wave, and falls back to the
+/// straight line (marked as such) if it is slow or down, so an offer is never
+/// held up by it.
+export const resolvePickupLegs = async (ride, drivers = []) => {
+  const legs = new Map();
+  const pickup = ride?.pickupLocation?.coordinates;
+  const origins = drivers.map((driver) => driver?.location?.coordinates || null);
+
+  const road = await resolveRoadDistancesTo({ origins, destination: pickup }).catch(() => null);
+
+  drivers.forEach((driver, index) => {
+    const key = String(driver?._id || '');
+    if (!key) return;
+
+    const roadLeg = road?.[index];
+    if (roadLeg) {
+      legs.set(key, { ...roadLeg, source: 'road' });
+      return;
+    }
+
+    const straight = distanceBetweenCoordsMeters(origins[index], pickup);
+    if (Number.isFinite(straight)) {
+      legs.set(key, { distanceMeters: Math.round(straight), durationMinutes: null, source: 'straight' });
+    }
+  });
+
+  return legs;
 };
 
 /// Empty rather than "0.0" when unknown, so the card can hide the line instead
@@ -849,7 +885,10 @@ const emitRideRequestToDrivers = async ({
       return new Map();
     });
 
+  const pickupLegs = await resolvePickupLegs(ride, targetDrivers);
+
   for (const driver of targetDrivers) {
+    const pickupLeg = pickupLegs.get(String(driver._id)) || null;
     emitToDriver(driver._id, 'rideRequest', {
       rideId: String(ride._id),
       type: ride.serviceType || 'ride',
@@ -866,8 +905,14 @@ const emitRideRequestToDrivers = async ({
       dropLocation: ride.dropLocation,
       dropAddress: ride.dropAddress || '',
       scheduledAt: ride.scheduledAt || null,
+      // The trip itself: pickup to drop.
       estimatedDistanceMeters: ride.estimatedDistanceMeters || 0,
       estimatedDurationMinutes: ride.estimatedDurationMinutes || 0,
+      // How far this driver is from the pickup. `road` when the router
+      // answered, `straight` (no duration) when it did not.
+      pickupDistanceMeters: pickupLeg?.distanceMeters ?? null,
+      pickupDurationMinutes: pickupLeg?.durationMinutes ?? null,
+      pickupDistanceSource: pickupLeg?.source || null,
       vehicleTypeId: ride.vehicleTypeId ? String(ride.vehicleTypeId) : null,
       vehicleTypeIds: dispatchVehicleTypeIds,
       vehicleIconType: ride.vehicleIconType,
@@ -938,12 +983,7 @@ const emitRideRequestToDrivers = async ({
         riderName: ride.userId?.name || 'Customer',
         pickupAddress: ride.pickupAddress || '',
         dropAddress: ride.dropAddress || '',
-        pickupDistanceKm: formatOfferKm(
-          distanceBetweenCoordsMeters(
-            driver?.location?.coordinates,
-            ride.pickupLocation?.coordinates,
-          ),
-        ),
+        pickupDistanceKm: formatOfferKm(pickupLegs.get(String(driver._id))?.distanceMeters),
         tripDistanceKm: formatOfferKm(ride.estimatedDistanceMeters),
         vehicleIconType: ride.vehicleIconType || '',
         vehicleLabel: ride.serviceType === 'parcel' ? 'Parcel' : 'Ride',
