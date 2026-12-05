@@ -21,7 +21,7 @@ import { sendPushNotificationToEntities } from './pushNotificationService.js';
 import { estimateOfferEarnings } from '../rideIncentives/services/incentiveService.js';
 import { notifyRideCancelledByUser } from './rideNotificationService.js';
 import { isSamePhone, withoutSelfBookedDrivers } from './selfBookingGuard.js';
-import { resolveRoadDistancesTo } from './routingService.js';
+import { rankDriversByRoad, resolvePickupLegs } from './pickupDistance.js';
 
 const activeDispatches = new Map();
 let ioInstance = null;
@@ -39,65 +39,9 @@ const LATE_DRIVER_NOTIFICATION_COOLDOWN_MS = 10_000;
 
 const roundMoney = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
 
-/// Straight-line metres between two GeoJSON `[lng, lat]` pairs.
-///
-/// Good enough for the "x km away" line on an offer card — the driver is being
-/// told roughly how far the pickup is, not given a route.
-const distanceBetweenCoordsMeters = (from, to) => {
-  if (!Array.isArray(from) || !Array.isArray(to) || from.length < 2 || to.length < 2) {
-    return null;
-  }
-
-  const [fromLng, fromLat] = from.map(Number);
-  const [toLng, toLat] = to.map(Number);
-  if ([fromLng, fromLat, toLng, toLat].some((value) => !Number.isFinite(value))) {
-    return null;
-  }
-
-  const EARTH_RADIUS_M = 6371000;
-  const toRadians = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRadians(toLat - fromLat);
-  const dLng = toRadians(toLng - fromLng);
-  const a = Math.sin(dLat / 2) ** 2
-    + Math.cos(toRadians(fromLat)) * Math.cos(toRadians(toLat)) * Math.sin(dLng / 2) ** 2;
-
-  return EARTH_RADIUS_M * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-};
-
-/// How far each driver is from the pickup, keyed by driver id.
-///
-/// The offer used to give drivers only the trip length (pickup to drop), and
-/// the trip screen then showed a straight line to the pickup. Where roads
-/// detour — a river, a railway, one-way streets — a driver accepted a pickup
-/// "1.4 km away" that Google Maps then routed as 4.3 km, and cancelled. This
-/// asks the router once for every driver in the wave, and falls back to the
-/// straight line (marked as such) if it is slow or down, so an offer is never
-/// held up by it.
-export const resolvePickupLegs = async (ride, drivers = []) => {
-  const legs = new Map();
-  const pickup = ride?.pickupLocation?.coordinates;
-  const origins = drivers.map((driver) => driver?.location?.coordinates || null);
-
-  const road = await resolveRoadDistancesTo({ origins, destination: pickup }).catch(() => null);
-
-  drivers.forEach((driver, index) => {
-    const key = String(driver?._id || '');
-    if (!key) return;
-
-    const roadLeg = road?.[index];
-    if (roadLeg) {
-      legs.set(key, { ...roadLeg, source: 'road' });
-      return;
-    }
-
-    const straight = distanceBetweenCoordsMeters(origins[index], pickup);
-    if (Number.isFinite(straight)) {
-      legs.set(key, { distanceMeters: Math.round(straight), durationMinutes: null, source: 'straight' });
-    }
-  });
-
-  return legs;
-};
+// Road distance to pickup (offer card) and road-based ranking (who gets the
+// offer). See pickupDistance.js for why.
+export { resolvePickupLegs } from './pickupDistance.js';
 
 /// Empty rather than "0.0" when unknown, so the card can hide the line instead
 /// of claiming the pickup is zero kilometres away.
@@ -305,6 +249,26 @@ const matchDispatchDrivers = async ({
       ...sharedOptions,
       serviceLocationId: null,
     });
+  }
+
+  // Nearest by road, not by straight line: a driver across a river may be
+  // 1.4 km away as the crow flies and 4.3 km by road. Both the dispatch waves
+  // and late-joining drivers come through here. If the router is down the
+  // straight-line order stands, so dispatch never stalls on it.
+  if (result.drivers.length) {
+    try {
+      const legs = await resolvePickupLegs(ride, result.drivers);
+      const ranked = rankDriversByRoad({ drivers: result.drivers, legs, radiusMeters: radius });
+      if (ranked.dropped.length) {
+        console.log(
+          `[dispatch] ride ${String(ride._id)}: skipped ${ranked.dropped.length} driver(s) too far by road`,
+          ranked.dropped.map(({ driver, leg }) => `${String(driver._id)}=${leg.distanceMeters}m`).join(' '),
+        );
+      }
+      result = { ...result, drivers: ranked.drivers };
+    } catch (error) {
+      console.warn('[dispatch] road ranking skipped:', error?.message || error);
+    }
   }
 
   return result;

@@ -96,30 +96,60 @@ const MAX_TABLE_ORIGINS = 50;
 /// router could not place. Resolves to null as a whole when the lookup fails
 /// or takes longer than `timeoutMs`: callers fall back to straight-line
 /// distance rather than hold a ride offer up.
-export const resolveRoadDistancesTo = async ({ origins = [], destination, timeoutMs = 2500 }) => {
+/// Per driver→pickup answers, so dispatch ranking and the offer card that
+/// follows a moment later share one lookup. ~11 m on the origin: a driver who
+/// has moved further than that gets a fresh figure.
+const ROAD_PAIR_TTL_MS = 90 * 1000;
+const roadPairCache = new Map();
+
+const roadPairKey = (origin, destination) =>
+  `${Number(origin[0]).toFixed(4)},${Number(origin[1]).toFixed(4)}>${Number(destination[0]).toFixed(5)},${Number(destination[1]).toFixed(5)}`;
+
+export const clearRoadDistanceCache = () => roadPairCache.clear();
+
+export const resolveRoadDistancesTo = async ({
+  origins = [],
+  destination,
+  timeoutMs = 2500,
+  fetchImpl = globalThis.fetch,
+}) => {
   const isPair = (point) =>
     Array.isArray(point) && point.length === 2 && point.every((value) => Number.isFinite(Number(value)));
 
   if (!isPair(destination) || !origins.length) return null;
 
-  const usable = origins.slice(0, MAX_TABLE_ORIGINS).map((point) => (isPair(point) ? point : null));
-  const indexed = usable
-    .map((point, index) => ({ point, index }))
-    .filter((entry) => entry.point);
-  if (!indexed.length) return null;
+  const now = Date.now();
+  const results = origins.map(() => null);
+  const missing = [];
 
-  const coords = [...indexed.map((entry) => entry.point), destination]
+  origins.forEach((point, index) => {
+    if (!isPair(point)) return;
+    const cached = roadPairCache.get(roadPairKey(point, destination));
+    if (cached && cached.expiresAt > now) {
+      results[index] = cached.value;
+    } else {
+      missing.push({ point, index });
+    }
+  });
+
+  const toFetch = missing.slice(0, MAX_TABLE_ORIGINS);
+  if (!toFetch.length) {
+    // Every usable origin was cached; null only if none was usable at all.
+    return results.some(Boolean) ? results : null;
+  }
+
+  const coords = [...toFetch.map((entry) => entry.point), destination]
     .map(([lng, lat]) => `${Number(lng)},${Number(lat)}`)
     .join(';');
-  const destinationIndex = indexed.length;
-  const sources = indexed.map((_, index) => index).join(';');
+  const destinationIndex = toFetch.length;
+  const sources = toFetch.map((_, index) => index).join(';');
   const url = `${OSRM_TABLE_ENDPOINT}/${coords}?sources=${sources}&destinations=${destinationIndex}&annotations=distance,duration`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetchImpl(url, { signal: controller.signal });
     if (!response.ok) throw new Error(`routing provider responded ${response.status}`);
 
     const body = await response.json();
@@ -127,21 +157,30 @@ export const resolveRoadDistancesTo = async ({ origins = [], destination, timeou
       throw new Error(`routing provider returned ${body?.code || 'no table'}`);
     }
 
-    const results = usable.map(() => null);
-    indexed.forEach((entry, row) => {
+    toFetch.forEach((entry, row) => {
       const distance = Number(body.distances[row]?.[0]);
       const duration = Number(body.durations[row]?.[0]);
       if (Number.isFinite(distance) && Number.isFinite(duration)) {
-        results[entry.index] = {
+        const value = {
           distanceMeters: Math.round(distance),
           durationMinutes: Number((duration / 60).toFixed(1)),
         };
+        results[entry.index] = value;
+        roadPairCache.set(roadPairKey(entry.point, destination), { value, expiresAt: now + ROAD_PAIR_TTL_MS });
       }
     });
+
+    if (roadPairCache.size > 5000) {
+      for (const [key, entry] of roadPairCache) {
+        if (entry.expiresAt <= now) roadPairCache.delete(key);
+      }
+    }
+
     return results;
   } catch (error) {
     console.warn('[routing] could not resolve road distances:', error?.message || error);
-    return null;
+    // Whatever was cached is still good; the rest fall back to straight line.
+    return results.some(Boolean) ? results : null;
   } finally {
     clearTimeout(timer);
   }
