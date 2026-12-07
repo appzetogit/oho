@@ -324,7 +324,13 @@ export const configureTaxiSocketServer = async (httpServer) => {
         }
 
         // First successful transaction wins; later accepts are rejected by the service layer.
-        const ride = await acceptRideAssignment({ rideId, driverId: identity.sub });
+        const ride = await acceptRideAssignment({ rideId, driverId: identity.sub }).catch(async (error) => {
+          // Too far from the pickup: counts as a decline, so the ride moves on now.
+          if (error?.details?.code === 'DRIVER_TOO_FAR') {
+            await markDriverRejectedFromDispatch(String(rideId), identity.sub).catch(() => null);
+          }
+          throw error;
+        });
         // For the incentive fraud score. Not awaited: it never throws.
         recordAcceptSignals(
           ride._id,

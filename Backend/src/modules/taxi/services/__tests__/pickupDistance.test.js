@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ROAD_DETOUR_LIMIT,
+  assessAcceptDistance,
   distanceBetweenCoordsMeters,
   rankDriversByRoad,
   resolvePickupLegs,
@@ -140,4 +141,46 @@ test('a slow router is abandoned at the timeout', async () => {
   });
   assert.equal(result, null);
   assert.ok(Date.now() - started < 1000);
+});
+
+// 7 Dec 2026: offered on a two-hour-old position, the driver's phone sent its
+// real position 45 km away three seconds before they tapped accept.
+test('accept is refused when the driver turns out to be far away (straight line, no router needed)', async () => {
+  let routerCalls = 0;
+  const farAway = driver('far', [86.7345267, 21.1243033]);
+  const result = await assessAcceptDistance({
+    ride, driver: farAway, radiusMeters: 3000,
+    resolveRoad: async () => { routerCalls += 1; return null; },
+  });
+  assert.equal(result.tooFar, true);
+  assert.equal(result.source, 'straight');
+  assert.ok(result.distanceMeters > 40000);
+  assert.equal(routerCalls, 0);
+});
+
+test('accept is refused when the road is a real detour even if the straight line is short', async () => {
+  const result = await assessAcceptDistance({
+    ride, driver: acrossRiver, radiusMeters: 2000,
+    resolveRoad: async () => [{ distanceMeters: 4300, durationMinutes: 13 }],
+  });
+  assert.equal(result.tooFar, true);
+  assert.equal(result.source, 'road');
+  assert.equal(result.limitMeters, 3000);
+});
+
+test('accept goes through for a nearby driver', async () => {
+  const result = await assessAcceptDistance({
+    ride, driver: sameSide, radiusMeters: 3000,
+    resolveRoad: async () => [{ distanceMeters: 2100, durationMinutes: 6 }],
+  });
+  assert.equal(result.tooFar, false);
+});
+
+test('accept is never refused on a guess: router down, no position, or no radius', async () => {
+  const routerDown = await assessAcceptDistance({ ride, driver: acrossRiver, radiusMeters: 2000, resolveRoad: async () => { throw new Error('down'); } });
+  assert.equal(routerDown.tooFar, false);
+  const noGps = await assessAcceptDistance({ ride, driver: { _id: 'x', location: null }, radiusMeters: 2000, resolveRoad: async () => null });
+  assert.equal(noGps.tooFar, false);
+  const noRadius = await assessAcceptDistance({ ride, driver: driver('far', [86.7345, 21.1243]), radiusMeters: null });
+  assert.equal(noRadius.tooFar, false);
 });

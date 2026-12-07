@@ -73,6 +73,46 @@ export const resolvePickupLegs = async (ride, drivers = [], { resolveRoad = reso
   return legs;
 };
 
+/// Whether a driver is too far from the pickup to accept, judged from the
+/// position they have *just* sent.
+///
+/// Background (7 Dec 2026): a driver whose phone had not sent a location for
+/// two hours was offered a ride on that old position. The offer woke the
+/// phone, it sent its real position 45 km away, and the driver accepted three
+/// seconds later. Dispatch can only use the position it has; accept is the
+/// first moment the real one is known.
+///
+/// The straight line is never longer than the road, so a straight line over
+/// the limit is too far without asking the router. Otherwise the road
+/// distance decides; if the router cannot answer, the accept goes through
+/// (never refuse on a guess).
+export const assessAcceptDistance = async ({
+  ride,
+  driver,
+  radiusMeters,
+  resolveRoad = resolveRoadDistancesTo,
+}) => {
+  const radius = Number(radiusMeters);
+  const limitMeters = Number.isFinite(radius) && radius > 0 ? Math.round(radius * ROAD_DETOUR_LIMIT) : null;
+  const from = driver?.location?.coordinates;
+  const pickup = ride?.pickupLocation?.coordinates;
+  const straight = distanceBetweenCoordsMeters(from, pickup);
+
+  if (!limitMeters || !Number.isFinite(straight)) {
+    return { tooFar: false, distanceMeters: null, source: null, limitMeters };
+  }
+  if (straight > limitMeters) {
+    return { tooFar: true, distanceMeters: Math.round(straight), source: 'straight', limitMeters };
+  }
+
+  const road = await resolveRoad({ origins: [from], destination: pickup, timeoutMs: 1500 }).catch(() => null);
+  const leg = road?.[0];
+  if (leg && Number.isFinite(leg.distanceMeters)) {
+    return { tooFar: leg.distanceMeters > limitMeters, distanceMeters: leg.distanceMeters, source: 'road', limitMeters };
+  }
+  return { tooFar: false, distanceMeters: Math.round(straight), source: 'straight', limitMeters };
+};
+
 /// Orders drivers nearest-by-road first and drops real detours.
 ///
 /// - A known road distance over ROAD_DETOUR_LIMIT × radius: not offered.

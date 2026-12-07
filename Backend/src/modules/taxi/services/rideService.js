@@ -21,7 +21,8 @@ import { UserWallet } from '../user/models/UserWallet.js';
 import { consumeUserSubscriptionRide, resolveApplicableUserSubscription } from '../user/services/subscriptionService.js';
 import { reservePromoForRide } from './promoService.js';
 import { getTipSettings } from './appSettingsService.js';
-import { getBidRideSettings } from './transportSettingsService.js';
+import { getBidRideSettings, resolveTransportDispatchConfig } from './transportSettingsService.js';
+import { assessAcceptDistance } from './pickupDistance.js';
 import { notifyRideLifecycle } from './rideNotificationService.js';
 import { resolveServerCheckedFare } from './fareGuardService.js';
 import {
@@ -1683,6 +1684,32 @@ export const acceptRideAssignment = async ({ rideId, driverId }) => {
   // Fleet drivers are paid through their owner, as at go-online and in matching.
   if (!driver.owner_id) {
     await ensureDriverWalletCanAcceptRide(driver);
+  }
+
+  // Dispatch picks drivers on the last position their phone sent, which can be
+  // hours old; the offer wakes the phone and it sends the real one just before
+  // the driver taps accept. A driver who turns out to be far away is refused
+  // here, and the caller passes the ride on, instead of the rider waiting for
+  // someone 45 km off. A trip booked for later is exempt: there is time to
+  // get there.
+  if (!isRideScheduledForFuture(ride)) {
+    const dispatchConfig = await resolveTransportDispatchConfig().catch(() => null);
+    const radiusMeters = dispatchConfig
+      ? Math.max(1000, Number(dispatchConfig.baseDistanceMeters || dispatchConfig.maxDistanceMeters) || 0)
+      : null;
+    const check = await assessAcceptDistance({ ride, driver, radiusMeters }).catch(() => null);
+    if (check?.tooFar) {
+      console.log(
+        `[dispatch] ride ${String(ride._id)}: refused accept from driver ${String(driverId)},`
+          + ` ${check.distanceMeters}m (${check.source}) from pickup, limit ${check.limitMeters}m`,
+      );
+      const km = (check.distanceMeters / 1000).toFixed(1);
+      throw new ApiError(
+        409,
+        `You are ${km} km from this pickup, too far to take this ride. It has been passed to a nearer driver.`,
+        { code: 'DRIVER_TOO_FAR', distanceMeters: check.distanceMeters, limitMeters: check.limitMeters },
+      );
+    }
   }
 
   // A trip booked for later does not occupy the driver now — they keep taking

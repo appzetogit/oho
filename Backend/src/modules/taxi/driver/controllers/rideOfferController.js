@@ -150,10 +150,21 @@ export const rejectRideOffer = asyncHandler(async (req, res) => {
   ok(res, { rideId });
 });
 
+/// A driver refused at accept for being too far is treated as having
+/// declined, so the ride goes straight to the next driver instead of waiting
+/// out this driver's offer window. Always rethrows.
+export const passOnIfTooFar = async (error, rideId, driverId) => {
+  if (error?.details?.code === 'DRIVER_TOO_FAR') {
+    await markDriverRejectedFromDispatch(String(rideId), driverId).catch(() => null);
+  }
+  throw error;
+};
+
 export const acceptRideOffer = asyncHandler(async (req, res) => {
   // Same service the socket `acceptRide` uses: first accept wins, later ones
   // get a 409 the card logs and the app recovers from on open.
-  const ride = await acceptRideAssignment({ rideId: req.params.rideId, driverId: req.auth.sub });
+  const ride = await acceptRideAssignment({ rideId: req.params.rideId, driverId: req.auth.sub })
+    .catch((error) => passOnIfTooFar(error, req.params.rideId, req.auth.sub));
   // For the incentive fraud score. Not awaited: it never throws.
   recordAcceptSignals(ride._id, req.auth.sub, clientIpFromHeaders(req.headers, req.ip));
   await notifyRideAccepted(ride);
