@@ -40,6 +40,8 @@ export const resolveServerCheckedFare = async ({
               origin: `${pickupLat},${pickupLng}`,
               destination: `${dropLat},${dropLng}`,
               waypoints: stopsToWaypoints(stops),
+              // Fares stay priced on OSRM distances (see routingService).
+              provider: 'osrm',
             }),
             ROUTE_LOOKUP_BUDGET_MS,
           )

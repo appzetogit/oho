@@ -13,7 +13,7 @@ import {
   rankDriversByRoad,
   resolvePickupLegs,
 } from '../pickupDistance.js';
-import { clearRoadDistanceCache, resolveRoadDistancesTo } from '../routingService.js';
+import { clearRoadDistanceCache, loadRoadRoute, resolveRoadDistancesTo } from '../routingService.js';
 
 const PICKUP = [86.93, 21.494];
 const ride = { _id: 'r1', pickupLocation: { coordinates: PICKUP } };
@@ -110,7 +110,7 @@ test('road lookups are cached per driver→pickup pair and partial failures keep
   };
 
   const first = await resolveRoadDistancesTo({ origins: [sameSide.location.coordinates], destination: PICKUP, fetchImpl: okFetch });
-  assert.deepEqual(first, [{ distanceMeters: 1000, durationMinutes: 2 }]);
+  assert.deepEqual(first, [{ distanceMeters: 1000, durationMinutes: 2, provider: 'osrm' }]);
 
   // Same pair again: served from cache, no new request.
   await resolveRoadDistancesTo({ origins: [sameSide.location.coordinates], destination: PICKUP, fetchImpl: okFetch });
@@ -123,7 +123,7 @@ test('road lookups are cached per driver→pickup pair and partial failures keep
     destination: PICKUP,
     fetchImpl: down,
   });
-  assert.deepEqual(mixed[0], { distanceMeters: 1000, durationMinutes: 2 });
+  assert.deepEqual(mixed[0], { distanceMeters: 1000, durationMinutes: 2, provider: 'osrm' });
   assert.equal(mixed[1], null);
 });
 
@@ -183,4 +183,88 @@ test('accept is never refused on a guess: router down, no position, or no radius
   assert.equal(noGps.tooFar, false);
   const noRadius = await assessAcceptDistance({ ride, driver: driver('far', [86.7345, 21.1243]), radiusMeters: null });
   assert.equal(noRadius.tooFar, false);
+});
+
+// 8 Dec 2026: OSRM said 3.0 km / 4 min to a pickup, Google Maps 4.6 km / 15 min.
+// With a Google key set, distances come from Google; OSRM is only the fallback.
+const jsonResponse = (body, status = 200) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => body,
+  text: async () => JSON.stringify(body),
+});
+
+test('with a Google key, pickup distances come from Google Routes (key in a header, not the URL)', async () => {
+  clearRoadDistanceCache();
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    // Google leaves out originIndex when it is 0.
+    return jsonResponse([
+      { destinationIndex: 0, status: {}, condition: 'ROUTE_EXISTS', distanceMeters: 4600, duration: '900s' },
+      { originIndex: 1, destinationIndex: 0, status: {}, condition: 'ROUTE_NOT_FOUND' },
+    ]);
+  };
+  const result = await resolveRoadDistancesTo({
+    origins: [sameSide.location.coordinates, acrossRiver.location.coordinates],
+    destination: PICKUP,
+    apiKey: 'test-key',
+    fetchImpl,
+  });
+
+  assert.deepEqual(result, [{ distanceMeters: 4600, durationMinutes: 15, provider: 'google' }, null]);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /routes\.googleapis\.com\/distanceMatrix\/v2:computeRouteMatrix$/);
+  assert.equal(calls[0].init.headers['X-Goog-Api-Key'], 'test-key');
+  const body = JSON.parse(calls[0].init.body);
+  assert.deepEqual(body.origins[0].waypoint.location.latLng, { latitude: sameSide.location.coordinates[1], longitude: sameSide.location.coordinates[0] });
+  assert.deepEqual(body.destinations[0].waypoint.location.latLng, { latitude: PICKUP[1], longitude: PICKUP[0] });
+});
+
+test('Google failing (bad key, API off) falls back to OSRM in the same lookup, then skips Google for a while', async () => {
+  clearRoadDistanceCache();
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    if (url.includes('googleapis')) return jsonResponse({ error: { message: 'API key not valid' } }, 403);
+    return jsonResponse({ code: 'Ok', distances: [[3000]], durations: [[600]] });
+  };
+  const first = await resolveRoadDistancesTo({ origins: [sameSide.location.coordinates], destination: PICKUP, apiKey: 'bad', fetchImpl });
+  assert.deepEqual(first, [{ distanceMeters: 3000, durationMinutes: 10, provider: 'osrm' }]);
+
+  await resolveRoadDistancesTo({ origins: [acrossRiver.location.coordinates], destination: PICKUP, apiKey: 'bad', fetchImpl });
+  assert.equal(urls.filter((u) => u.includes('googleapis')).length, 1, 'Google not retried during the cool-down');
+  clearRoadDistanceCache();
+});
+
+test('no Google key: OSRM only, Google never called', async () => {
+  clearRoadDistanceCache();
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    return jsonResponse({ code: 'Ok', distances: [[3000]], durations: [[600]] });
+  };
+  await resolveRoadDistancesTo({ origins: [sameSide.location.coordinates], destination: PICKUP, apiKey: '', fetchImpl });
+  assert.equal(urls.length, 1);
+  assert.match(urls[0], /router\.project-osrm\.org\/table/);
+});
+
+test('trip routes use Google when a key is set; fares can stay on OSRM', async () => {
+  clearRoadDistanceCache();
+  const points = [{ lat: 21.4967, lng: 86.9183 }, { lat: 21.5104, lng: 86.9206 }];
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    if (url.includes('googleapis')) {
+      return jsonResponse({ routes: [{ distanceMeters: 4600, duration: '900s', polyline: { encodedPolyline: 'abc' } }] });
+    }
+    return jsonResponse({ routes: [{ geometry: 'osrmline', distance: 2981, duration: 204 }] });
+  };
+
+  const google = await loadRoadRoute(points, { apiKey: 'k', fetchImpl });
+  assert.deepEqual(google, { polyline: 'abc', distanceMeters: 4600, durationMinutes: 15, provider: 'google' });
+
+  const fare = await loadRoadRoute(points, { provider: 'osrm', apiKey: 'k', fetchImpl });
+  assert.equal(fare.provider, 'osrm');
+  assert.equal(urls.filter((u) => u.includes('googleapis')).length, 1);
 });
