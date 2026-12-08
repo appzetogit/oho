@@ -101,6 +101,47 @@ export const resolvePickupLegs = async (ride, drivers = [], { resolveRoad = reso
   return legs;
 };
 
+/// Road distance from the few nearest drivers to a rider, for the rider's
+/// "nearest driver, X min" display. Only the `count` nearest by straight line
+/// are looked up (one router call), with a short timeout. Never throws: on any
+/// problem it returns an empty Map and the caller keeps straight-line figures.
+/// Keys are driver ids; values `{ distanceMeters, durationMinutes, provider }`.
+export const nearestDriversByRoad = async (point, drivers = [], {
+  count = 3,
+  timeoutMs = 1500,
+  resolveRoad = resolveRoadDistancesTo,
+} = {}) => {
+  const legs = new Map();
+  try {
+    if (!Array.isArray(point) || point.length < 2) return legs;
+    // ~11 m: a rider's GPS jitter keeps hitting the same cache entries.
+    const destination = [Number(Number(point[0]).toFixed(4)), Number(Number(point[1]).toFixed(4))];
+    if (!destination.every(Number.isFinite)) return legs;
+
+    const nearest = drivers
+      .map((driver) => ({ driver, straight: distanceBetweenCoordsMeters(driver?.location?.coordinates, destination) }))
+      .filter((entry) => entry.driver?._id && Number.isFinite(entry.straight))
+      .sort((a, b) => a.straight - b.straight)
+      .slice(0, count);
+    if (!nearest.length) return legs;
+
+    const road = await resolveRoad({
+      origins: nearest.map((entry) => entry.driver.location.coordinates),
+      headings: nearest.map((entry) => usableHeading(entry.driver)),
+      destination,
+      timeoutMs,
+    });
+
+    nearest.forEach((entry, index) => {
+      const leg = road?.[index];
+      if (leg && Number.isFinite(leg.distanceMeters)) legs.set(String(entry.driver._id), leg);
+    });
+  } catch {
+    legs.clear();
+  }
+  return legs;
+};
+
 /// Whether a driver is too far from the pickup to accept, judged from the
 /// position they have *just* sent.
 ///

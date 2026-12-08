@@ -12,6 +12,7 @@ import {
   headingToStore,
   usableHeading,
   distanceBetweenCoordsMeters,
+  nearestDriversByRoad,
   rankDriversByRoad,
   resolvePickupLegs,
 } from '../pickupDistance.js';
@@ -328,4 +329,51 @@ test('trip routes start in the driver heading when given', async () => {
   await loadRoadRoute([{ lat: 21.4967, lng: 86.9183 }, { lat: 21.5104, lng: 86.9206 }], { apiKey: 'k', fetchImpl, originHeading: 315 });
   assert.equal(body.origin.location.heading, 315);
   assert.equal(body.destination.location.heading, undefined);
+});
+
+// 8 Dec 2026: the rider home screen showed "nearest driver" by straight line.
+test("rider nearest-driver: only the 3 nearest by straight line are looked up, by road", async () => {
+  const drivers = [
+    driver("far", [86.99, 21.55]),
+    acrossRiver,
+    sameSide,
+    driver("mid", [86.945, 21.50]),
+  ];
+  let asked = null;
+  const legs = await nearestDriversByRoad(PICKUP, drivers, {
+    resolveRoad: async ({ origins, destination, timeoutMs }) => {
+      asked = { origins, destination, timeoutMs };
+      return origins.map((o) => (o === acrossRiver.location.coordinates
+        ? { distanceMeters: 4300, durationMinutes: 12.2, provider: "google" }
+        : { distanceMeters: 1800, durationMinutes: 5.1, provider: "google" }));
+    },
+  });
+  assert.equal(asked.origins.length, 3);
+  assert.ok(!asked.origins.includes(drivers[0].location.coordinates), "the far driver is not looked up");
+  assert.equal(asked.timeoutMs, 1500);
+  assert.deepEqual(asked.destination, [86.93, 21.494]);
+  assert.equal(legs.get("river").distanceMeters, 4300);
+  assert.equal(legs.get("near").distanceMeters, 1800);
+  assert.equal(legs.has("far"), false);
+});
+
+test("rider nearest-driver: router down, slow, throwing or bad input never throws", async () => {
+  const drivers = [acrossRiver, sameSide];
+  for (const resolveRoad of [async () => null, async () => { throw new Error("boom"); }, async () => [null, null]]) {
+    const legs = await nearestDriversByRoad(PICKUP, drivers, { resolveRoad });
+    assert.equal(legs.size, 0);
+  }
+  assert.equal((await nearestDriversByRoad(null, drivers)).size, 0);
+  assert.equal((await nearestDriversByRoad(PICKUP, [])).size, 0);
+  assert.equal((await nearestDriversByRoad(PICKUP, [{ _id: "x" }, null])).size, 0);
+
+  clearRoadDistanceCache();
+  const started = Date.now();
+  const legs = await nearestDriversByRoad(PICKUP, drivers, {
+    timeoutMs: 50,
+    resolveRoad: (args) => resolveRoadDistancesTo({ ...args, apiKey: "", fetchImpl: (url, { signal }) =>
+      new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))) }),
+  });
+  assert.equal(legs.size, 0);
+  assert.ok(Date.now() - started < 1000, "gave up quickly");
 });

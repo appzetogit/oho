@@ -35,6 +35,7 @@ import {
 } from '../../services/dispatchService.js';
 import { getTipSettings } from '../../services/appSettingsService.js';
 import { matchDrivers } from '../../services/matchingService.js';
+import { nearestDriversByRoad } from '../../services/pickupDistance.js';
 import { Ride } from '../models/Ride.js';
 import { UserWallet } from '../models/UserWallet.js';
 import { clientIpFromHeaders, recordBookingSignals } from '../../services/rideRiskSignals.js';
@@ -1150,9 +1151,18 @@ export const listAvailableDrivers = async (req, res) => {
 
   const { drivers } = matchResult;
 
+  // Road distance for the nearest few, so "nearest driver, X min" is not a
+  // straight line across a river. Falls back to straight line on any problem.
+  const roadLegs = await nearestDriversByRoad([longitude, latitude], drivers).catch(() => new Map());
+
   const enrichedDrivers = drivers.map((driver) => {
-    const distanceMeters = calculateDistanceMeters([longitude, latitude], driver.location?.coordinates || []);
-    const etaMinutes = estimateEtaMinutes(distanceMeters);
+    const roadLeg = roadLegs.get(String(driver._id));
+    const distanceMeters = roadLeg
+      ? roadLeg.distanceMeters
+      : calculateDistanceMeters([longitude, latitude], driver.location?.coordinates || []);
+    const etaMinutes = roadLeg && Number.isFinite(roadLeg.durationMinutes)
+      ? Math.max(1, Math.ceil(roadLeg.durationMinutes))
+      : estimateEtaMinutes(distanceMeters);
 
     return {
       id: driver._id,
@@ -1168,8 +1178,18 @@ export const listAvailableDrivers = async (req, res) => {
       location: driver.location,
       distanceMeters,
       etaMinutes,
+      distanceSource: roadLeg ? 'road' : 'straight',
     };
   });
+
+  // Road-checked drivers first, nearest by road; the rest keep their order.
+  const roadFirst = enrichedDrivers
+    .filter((driver) => driver.distanceSource === 'road')
+    .sort((a, b) => a.distanceMeters - b.distanceMeters);
+  if (roadFirst.length) {
+    enrichedDrivers.splice(0, enrichedDrivers.length,
+      ...roadFirst, ...enrichedDrivers.filter((driver) => driver.distanceSource !== 'road'));
+  }
 
   const closestDriver = enrichedDrivers[0] || null;
   const { allowedPaymentMethods } = await getAllowedRidePaymentMethodsForPricing({
