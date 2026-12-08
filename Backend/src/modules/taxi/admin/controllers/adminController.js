@@ -1585,11 +1585,14 @@ export const updateFirebaseSettings = asyncHandler(async (req, res) =>
   ok(res, { settings: await adminService.updateFirebaseSettings(req.body) }),
 );
 
+// The service already answers { settings }. Wrapping it again sent
+// { settings: { settings } }: the Map settings page showed empty boxes and
+// saved that stray copy back into the database.
 export const getMapSettings = asyncHandler(async (_req, res) =>
-  ok(res, { settings: await adminService.getMapSettings() }),
+  ok(res, await adminService.getMapSettings()),
 );
 export const updateMapSettings = asyncHandler(async (req, res) =>
-  ok(res, { settings: await adminService.updateMapSettings(req.body) }),
+  ok(res, await adminService.updateMapSettings(req.body)),
 );
 
 export const getMailSettings = asyncHandler(async (_req, res) =>

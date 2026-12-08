@@ -12,6 +12,7 @@ import { payoutsRouter } from '../payouts/routes/payoutRoutes.js';
 import { milestonesRouter } from '../milestones/routes/milestoneRoutes.js';
 import { rideIncentivesRouter } from '../rideIncentives/routes/incentiveRoutes.js';
 import { appVersionRouter } from '../appVersion/appVersion.js';
+import { mapConfigRouter } from '../common/mapConfig.js';
 import { captureFcmTokenOnAuth, FCM_CAPTURE_PATHS } from '../middlewares/captureFcmTokenOnAuth.js';
 
 export const taxiRouter = Router();
@@ -25,6 +26,7 @@ taxiRouter.use(payoutsRouter);
 taxiRouter.use(milestonesRouter);
 taxiRouter.use(rideIncentivesRouter);
 taxiRouter.use(appVersionRouter);
+taxiRouter.use(mapConfigRouter);
 taxiRouter.use(chatModuleRouter);
 taxiRouter.use(adminModuleRouter);
 taxiRouter.use(userModuleRouter);

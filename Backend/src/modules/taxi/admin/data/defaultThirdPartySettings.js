@@ -19,6 +19,7 @@ export const createDefaultThirdPartySettings = () => {
       map_type: 'google_map',
       google_map_key_for_web_apps: '',
       google_map_key_for_distance_matrix: '',
+      google_map_key_for_mobile_apps: '',
     },
     mail: {
       mail_driver: 'smtp',

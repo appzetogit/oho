@@ -37,7 +37,19 @@ const MapSettings = () => {
   const handleUpdate = async () => {
     try {
       setSubmitting(true);
-      await adminService.updateMapSettings(settings);
+      // Send only the fields this page edits.
+      const {
+        map_type,
+        google_map_key_for_web_apps,
+        google_map_key_for_distance_matrix,
+        google_map_key_for_mobile_apps,
+      } = settings;
+      await adminService.updateMapSettings({
+        map_type,
+        google_map_key_for_web_apps,
+        google_map_key_for_distance_matrix,
+        google_map_key_for_mobile_apps,
+      });
       toast.success('Map configuration updated successfully');
       fetchData();
     } catch (err) {
@@ -166,13 +178,34 @@ const MapSettings = () => {
                     <label className={labelClass}>
                        Distance Matrix / Distance Matrix API Key
                     </label>
-                    <input 
+                    <input
                       type="password"
                       className={inputClass}
                       value={settings.google_map_key_for_distance_matrix || ''}
                       onChange={(e) => updateField('google_map_key_for_distance_matrix', e.target.value)}
                       placeholder="Enter matrix key for routing"
                     />
+                    <p className="mt-1.5 text-[11px] text-gray-400">
+                       Used by the server only (Routes API): pickup distances and routes. Never sent to the apps.
+                    </p>
+                 </div>
+
+                 <div className="lg:col-span-2">
+                    <label className={labelClass}>
+                       Google Map Key For Mobile Apps
+                    </label>
+                    <input
+                      type="password"
+                      className={inputClass}
+                      value={settings.google_map_key_for_mobile_apps || ''}
+                      onChange={(e) => updateField('google_map_key_for_mobile_apps', e.target.value)}
+                      placeholder="Leave empty to use the key built into the apps"
+                    />
+                    <p className="mt-1.5 text-[11px] text-gray-400">
+                       Sent to the rider and driver apps for their own Google calls, such as address search
+                       (needs the Places API). The apps pick it up the next time they open. The key that draws
+                       the map itself is built into the apps and only changes with an app update.
+                    </p>
                  </div>
               </div>
            </div>

@@ -10809,9 +10809,27 @@ export const getMapSettings = async () => {
   return { settings: settings.map_apis || {} };
 };
 
+/// The only fields the Map settings page may write. Anything else (such as a
+/// stray nested `settings` copy from an older page) is dropped, and removed
+/// if an earlier save stored it.
+const MAP_SETTING_FIELDS = [
+  'map_type',
+  'google_map_key_for_web_apps',
+  'google_map_key_for_distance_matrix',
+  'google_map_key_for_mobile_apps',
+];
+
 export const updateMapSettings = async (payload) => {
   const settings = await ensureThirdPartySettings();
-  settings.map_apis = { ...settings.map_apis, ...payload };
+  const allowed = Object.fromEntries(
+    MAP_SETTING_FIELDS
+      .filter((field) => payload?.[field] !== undefined)
+      .map((field) => [field, typeof payload[field] === 'string' ? payload[field].trim() : payload[field]]),
+  );
+  const current = Object.fromEntries(
+    Object.entries(settings.map_apis || {}).filter(([field]) => MAP_SETTING_FIELDS.includes(field)),
+  );
+  settings.map_apis = { ...current, ...allowed };
   settings.markModified('map_apis');
   await settings.save();
   return { settings: settings.map_apis };
