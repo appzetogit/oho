@@ -112,6 +112,7 @@ import {
   summarizePhonePeRequestBody,
 } from "../../services/paymentDiagnostics.js";
 import { verifyBankAccountWithRecharge, verifyDrivingLicenseWithRecharge, verifyGstinWithRecharge, verifyPanWithRecharge, verifyRcWithRecharge, verifyUpiWithRecharge } from "../../services/rechargeVerificationService.js";
+import { headingToStore } from "../../services/pickupDistance.js";
 
 const generateDriverReferralCode = (driver) => {
   const idPart = String(driver?._id || "")
@@ -2923,6 +2924,9 @@ export const updateLiveLocation = async (req, res) => {
   }
 
   const zone = await findZoneByPickup(coordinates);
+  // Which way the driver is moving, so Google routes them from that direction.
+  // Cleared when the phone is standing still or sends none.
+  const storedHeading = headingToStore(heading, speed);
   await Driver.updateOne(
     { _id: driver._id },
     {
@@ -2930,6 +2934,8 @@ export const updateLiveLocation = async (req, res) => {
         location: toPoint(coordinates, "location"),
         locationUpdatedAt: new Date(),
         zoneId: zone?._id || null,
+        locationHeading: storedHeading,
+        locationHeadingAt: storedHeading === null ? null : new Date(),
       },
     },
   );

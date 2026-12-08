@@ -5,6 +5,23 @@ import { getReferralSettings, getReferralTranslationContent } from '../../admin/
 import { getPublicActivePaymentGateway } from '../../services/paymentGatewayService.js';
 import { buildPaymentRequestContext, logPaymentDiagnostic } from '../../services/paymentDiagnostics.js';
 import { resolveRoute } from '../../services/routingService.js';
+import { distanceBetweenCoordsMeters, usableHeading } from '../../services/pickupDistance.js';
+import { Driver } from '../../driver/models/Driver.js';
+
+/// A route a driver asks for from where they stand starts in the direction
+/// they are moving, as in Google Maps. Only when the origin is the driver's
+/// own live position (within 150 m) and their heading is fresh.
+const ORIGIN_MATCH_METERS = 150;
+const driverOriginHeading = async (auth, origin) => {
+  if (String(auth?.role || '').toLowerCase() !== 'driver' || !auth?.sub) return null;
+  const [lat, lng] = String(origin || '').split(',').map(Number);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const driver = await Driver.findById(auth.sub).select('location locationHeading locationHeadingAt').lean();
+  const heading = usableHeading(driver);
+  if (heading === null) return null;
+  const apart = distanceBetweenCoordsMeters(driver?.location?.coordinates, [lng, lat]);
+  return Number.isFinite(apart) && apart <= ORIGIN_MATCH_METERS ? heading : null;
+};
 
 /**
  * Common controller for shared utilities like file uploads
@@ -94,10 +111,12 @@ export const acknowledgeRechargeApiCallback = asyncHandler(async (req, res) => {
 /// that as "still loading" and draw a straight line rather than inventing a
 /// road-shaped one.
 export const getRoute = asyncHandler(async (req, res) => {
+    const originHeading = await driverOriginHeading(req.auth, req.query.origin).catch(() => null);
     const data = await resolveRoute({
         origin: req.query.origin,
         destination: req.query.destination,
         waypoints: req.query.waypoints,
+        originHeading,
     });
 
     return res.json({

@@ -482,6 +482,17 @@ const driverSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Direction of travel in degrees from north, from the phone's GPS while
+    // moving. Lets Google route from the way the driver is facing (a U-turn
+    // on a divided road is real distance). Only trusted while fresh.
+    locationHeading: {
+      type: Number,
+      default: null,
+    },
+    locationHeadingAt: {
+      type: Date,
+      default: null,
+    },
     routeBooking: {
       enabled: {
         type: Boolean,

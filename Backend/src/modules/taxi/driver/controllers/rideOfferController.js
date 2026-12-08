@@ -61,7 +61,7 @@ export const getPendingRideOffers = asyncHandler(async (req, res) => {
   // How far this driver is from each pickup, by road — same as the socket
   // offer, so a card opened from the push shows the same numbers.
   const driver = liveRides.length
-    ? await Driver.findById(driverId).select('location').lean().catch(() => null)
+    ? await Driver.findById(driverId).select('location locationHeading locationHeadingAt').lean().catch(() => null)
     : null;
   const pickupLegs = new Map(await Promise.all(liveRides.map(async (ride) => {
     const legs = driver ? await resolvePickupLegs(ride, [driver]).catch(() => new Map()) : new Map();

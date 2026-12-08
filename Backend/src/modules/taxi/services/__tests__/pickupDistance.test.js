@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import {
   ROAD_DETOUR_LIMIT,
   assessAcceptDistance,
+  headingToStore,
+  usableHeading,
   distanceBetweenCoordsMeters,
   rankDriversByRoad,
   resolvePickupLegs,
@@ -267,4 +269,63 @@ test('trip routes use Google when a key is set; fares can stay on OSRM', async (
   const fare = await loadRoadRoute(points, { provider: 'osrm', apiKey: 'k', fetchImpl });
   assert.equal(fare.provider, 'osrm');
   assert.equal(urls.filter((u) => u.includes('googleapis')).length, 1);
+});
+
+// 8 Dec 2026, part two: with Google the route was 3.06 km, Google Maps said
+// 4.6 km, because Maps started the driver the way they were facing (a U-turn).
+// The phone's bearing now goes to Google with the driver's position.
+test('a heading is stored only while the phone is moving', () => {
+  assert.equal(headingToStore(271.6, 8), 272);
+  assert.equal(headingToStore(359.7, null), 0);
+  assert.equal(headingToStore(90, 0.5), null, 'standing still: bearing is noise');
+  assert.equal(headingToStore(null, 10), null);
+  assert.equal(headingToStore(400, 10), null);
+});
+
+test('a stored heading is used only while fresh', () => {
+  const now = Date.parse('2026-12-08T07:00:00Z');
+  assert.equal(usableHeading({ locationHeading: 300, locationHeadingAt: new Date(now - 20_000) }, now), 300);
+  assert.equal(usableHeading({ locationHeading: 300, locationHeadingAt: new Date(now - 120_000) }, now), null);
+  assert.equal(usableHeading({ locationHeading: null, locationHeadingAt: new Date(now) }, now), null);
+});
+
+test('pickup legs send each driver heading to Google, and the cache keeps directions apart', async () => {
+  clearRoadDistanceCache();
+  const bodies = [];
+  const fetchImpl = async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return jsonResponse([{ status: {}, condition: 'ROUTE_EXISTS', distanceMeters: bodies.length === 1 ? 4600 : 3060, duration: '600s' }]);
+  };
+  const facingAway = await resolveRoadDistancesTo({ origins: [sameSide.location.coordinates], headings: [315], destination: PICKUP, apiKey: 'k', fetchImpl });
+  assert.equal(bodies[0].origins[0].waypoint.location.heading, 315);
+  assert.equal(facingAway[0].distanceMeters, 4600);
+
+  // Same spot, facing the other way: a fresh lookup, not the cached U-turn.
+  const facingPickup = await resolveRoadDistancesTo({ origins: [sameSide.location.coordinates], headings: [135], destination: PICKUP, apiKey: 'k', fetchImpl });
+  assert.equal(bodies.length, 2);
+  assert.equal(facingPickup[0].distanceMeters, 3060);
+
+  // No heading: Google gets none.
+  await resolveRoadDistancesTo({ origins: [sameSide.location.coordinates], headings: [null], destination: PICKUP, apiKey: 'k', fetchImpl });
+  assert.equal(bodies[2].origins[0].waypoint.location.heading, undefined);
+  clearRoadDistanceCache();
+});
+
+test('resolvePickupLegs passes fresh driver headings through', async () => {
+  let seen = null;
+  const moving = { ...sameSide, locationHeading: 200, locationHeadingAt: new Date() };
+  const stale = { ...acrossRiver, locationHeading: 10, locationHeadingAt: new Date(Date.now() - 10 * 60_000) };
+  await resolvePickupLegs(ride, [moving, stale], { resolveRoad: async ({ headings }) => { seen = headings; return null; } });
+  assert.deepEqual(seen, [200, null]);
+});
+
+test('trip routes start in the driver heading when given', async () => {
+  let body = null;
+  const fetchImpl = async (_url, init) => {
+    body = JSON.parse(init.body);
+    return jsonResponse({ routes: [{ distanceMeters: 4600, duration: '900s', polyline: { encodedPolyline: 'abc' } }] });
+  };
+  await loadRoadRoute([{ lat: 21.4967, lng: 86.9183 }, { lat: 21.5104, lng: 86.9206 }], { apiKey: 'k', fetchImpl, originHeading: 315 });
+  assert.equal(body.origin.location.heading, 315);
+  assert.equal(body.destination.location.heading, undefined);
 });

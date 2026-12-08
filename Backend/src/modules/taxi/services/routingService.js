@@ -48,7 +48,26 @@ const noteGoogleFailure = (what, error) => {
   console.warn(`[routing] Google ${what} failed, using OSRM for a minute:`, error?.message || error);
 };
 
-const googleLatLng = (lat, lng) => ({ location: { latLng: { latitude: Number(lat), longitude: Number(lng) } } });
+const validHeading = (heading) =>
+  (heading !== null && heading !== undefined && Number.isFinite(Number(heading))
+    ? Math.round(Number(heading)) % 360
+    : null);
+
+/// A Google Routes waypoint. With a heading (degrees from north) Google starts
+/// the route in that direction, as Google Maps does for a moving driver.
+const googleLatLng = (lat, lng, heading = null) => {
+  const location = { latLng: { latitude: Number(lat), longitude: Number(lng) } };
+  const value = validHeading(heading);
+  if (value !== null) location.heading = value;
+  return { location };
+};
+
+/// 30° sectors: a driver turning slightly keeps the cached answer, one facing
+/// the other way does not.
+const headingBucket = (heading) => {
+  const value = validHeading(heading);
+  return value === null ? '-' : String(Math.round(value / 30) % 12);
+};
 
 /// "123s" → 123. Google writes durations as strings.
 const googleSeconds = (raw) => {
@@ -145,7 +164,7 @@ const fetchFromOsrm = async (points, { fetchImpl = globalThis.fetch } = {}) => {
 
 /// Same shape as fetchFromOsrm. Google's encoded polyline uses the same
 /// precision-5 format as OSRM's, so the apps decode either unchanged.
-const fetchFromGoogle = async (points, { apiKey, fetchImpl = globalThis.fetch } = {}) => {
+const fetchFromGoogle = async (points, { apiKey, fetchImpl = globalThis.fetch, originHeading = null } = {}) => {
   const [start, ...rest] = points;
   const end = rest.pop();
   const controller = new AbortController();
@@ -161,7 +180,7 @@ const fetchFromGoogle = async (points, { apiKey, fetchImpl = globalThis.fetch } 
         'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline',
       },
       body: JSON.stringify({
-        origin: googleLatLng(start.lat, start.lng),
+        origin: googleLatLng(start.lat, start.lng, originHeading),
         destination: googleLatLng(end.lat, end.lng),
         intermediates: rest.map((point) => googleLatLng(point.lat, point.lng)),
         travelMode: 'DRIVE',
@@ -193,12 +212,12 @@ const fetchFromGoogle = async (points, { apiKey, fetchImpl = globalThis.fetch } 
 
 /// Google when a key is set and it answers; OSRM otherwise. Throws when both
 /// fail (see fetchFromOsrm on why a throw, not null).
-export const loadRoadRoute = async (points, { provider = 'auto', apiKey, fetchImpl } = {}) => {
+export const loadRoadRoute = async (points, { provider = 'auto', apiKey, fetchImpl, originHeading = null } = {}) => {
   if (provider !== 'osrm') {
     const key = apiKey ?? await getGoogleRoutesKey();
     if (googleUsable(key)) {
       try {
-        return await fetchFromGoogle(points, { apiKey: key, fetchImpl });
+        return await fetchFromGoogle(points, { apiKey: key, fetchImpl, originHeading });
       } catch (error) {
         noteGoogleFailure('route', error);
       }
@@ -226,8 +245,8 @@ const MAX_TABLE_ORIGINS = 50;
 const ROAD_PAIR_TTL_MS = 90 * 1000;
 const roadPairCache = new Map();
 
-const roadPairKey = (origin, destination) =>
-  `${Number(origin[0]).toFixed(4)},${Number(origin[1]).toFixed(4)}>${Number(destination[0]).toFixed(5)},${Number(destination[1]).toFixed(5)}`;
+const roadPairKey = (origin, destination, heading = null) =>
+  `${Number(origin[0]).toFixed(4)},${Number(origin[1]).toFixed(4)}@${headingBucket(heading)}>${Number(destination[0]).toFixed(5)},${Number(destination[1]).toFixed(5)}`;
 
 export const clearRoadDistanceCache = () => {
   roadPairCache.clear();
@@ -236,6 +255,8 @@ export const clearRoadDistanceCache = () => {
 
 export const resolveRoadDistancesTo = async ({
   origins = [],
+  // Optional, parallel to origins: each driver's direction of travel or null.
+  headings = [],
   destination,
   timeoutMs = 2500,
   fetchImpl = globalThis.fetch,
@@ -252,11 +273,11 @@ export const resolveRoadDistancesTo = async ({
 
   origins.forEach((point, index) => {
     if (!isPair(point)) return;
-    const cached = roadPairCache.get(roadPairKey(point, destination));
+    const cached = roadPairCache.get(roadPairKey(point, destination, headings[index]));
     if (cached && cached.expiresAt > now) {
       results[index] = cached.value;
     } else {
-      missing.push({ point, index });
+      missing.push({ point, index, heading: validHeading(headings[index]) });
     }
   });
 
@@ -267,13 +288,14 @@ export const resolveRoadDistancesTo = async ({
   }
 
   const points = toFetch.map((entry) => entry.point);
+  const pointHeadings = toFetch.map((entry) => entry.heading);
   let rows = null;
 
   const key = apiKey ?? await getGoogleRoutesKey();
   if (googleUsable(key)) {
     try {
       rows = await withTimeout(timeoutMs, (signal) =>
-        fetchGoogleMatrix({ points, destination, apiKey: key, fetchImpl, signal }));
+        fetchGoogleMatrix({ points, headings: pointHeadings, destination, apiKey: key, fetchImpl, signal }));
     } catch (error) {
       noteGoogleFailure('distance matrix', error);
     }
@@ -294,7 +316,7 @@ export const resolveRoadDistancesTo = async ({
     const value = rows[row];
     if (!value) return;
     results[entry.index] = value;
-    roadPairCache.set(roadPairKey(entry.point, destination), { value, expiresAt: now + ROAD_PAIR_TTL_MS });
+    roadPairCache.set(roadPairKey(entry.point, destination, entry.heading), { value, expiresAt: now + ROAD_PAIR_TTL_MS });
   });
 
   if (roadPairCache.size > 5000) {
@@ -322,7 +344,7 @@ const toLeg = (meters, seconds, provider) =>
     : null);
 
 /// One row per origin: a leg, or null where no route exists.
-const fetchGoogleMatrix = async ({ points, destination, apiKey, fetchImpl, signal }) => {
+const fetchGoogleMatrix = async ({ points, headings = [], destination, apiKey, fetchImpl, signal }) => {
   const response = await fetchImpl(GOOGLE_MATRIX_URL, {
     method: 'POST',
     signal,
@@ -332,7 +354,7 @@ const fetchGoogleMatrix = async ({ points, destination, apiKey, fetchImpl, signa
       'X-Goog-FieldMask': 'originIndex,destinationIndex,status,condition,distanceMeters,duration',
     },
     body: JSON.stringify({
-      origins: points.map(([lng, lat]) => ({ waypoint: googleLatLng(lat, lng) })),
+      origins: points.map(([lng, lat], index) => ({ waypoint: googleLatLng(lat, lng, headings[index]) })),
       destinations: [{ waypoint: googleLatLng(destination[1], destination[0]) }],
       travelMode: 'DRIVE',
       routingPreference: 'TRAFFIC_UNAWARE',
@@ -378,20 +400,20 @@ const fetchOsrmTable = async ({ points, destination, fetchImpl, signal }) => {
 ///
 /// `provider: 'osrm'` keeps a caller on OSRM. Booking fares use it, so turning
 /// Google on does not quietly change what riders are charged.
-export const resolveRoute = async ({ origin, destination, waypoints, provider = 'auto' }) => {
+export const resolveRoute = async ({ origin, destination, waypoints, provider = 'auto', originHeading = null }) => {
   const start = parsePoint(origin, 'origin');
   const end = parsePoint(destination, 'destination');
   const stops = parseWaypoints(waypoints);
   const points = [start, ...stops, end];
 
-  const cacheKey = `route:v2:${provider === 'osrm' ? 'osrm' : 'auto'}:${points
+  const cacheKey = `route:v2:${provider === 'osrm' ? 'osrm' : 'auto'}:@${headingBucket(originHeading)}:${points
     .map((point) => `${roundForKey(point.lat)},${roundForKey(point.lng)}`)
     .join(';')}`;
 
   try {
     return await getOrLoadCachedValue(cacheKey, {
       ttlMs: ROUTE_CACHE_TTL_MS,
-      load: () => loadRoadRoute(points, { provider }),
+      load: () => loadRoadRoute(points, { provider, originHeading }),
     });
   } catch (error) {
     console.warn('[routing] could not resolve route:', error?.message || error);

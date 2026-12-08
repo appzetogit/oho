@@ -43,6 +43,33 @@ export const distanceBetweenCoordsMeters = (from, to) => {
   return EARTH_RADIUS_M * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
+/// A phone's bearing is only meaningful while it moves; standing still it
+/// drifts at random. Below this speed (m/s, ~7 km/h) it is not stored.
+export const MIN_HEADING_SPEED_MPS = 2;
+/// A heading older than this no longer says which way the driver faces.
+export const HEADING_MAX_AGE_MS = 60 * 1000;
+
+/// The heading to store from a location update, or null to store none.
+export const headingToStore = (heading, speed) => {
+  const value = Number(heading);
+  if (heading === null || heading === undefined || heading === '' || !Number.isFinite(value)) return null;
+  if (value < 0 || value > 360) return null;
+  const speedValue = Number(speed);
+  if (speed !== null && speed !== undefined && Number.isFinite(speedValue) && speedValue < MIN_HEADING_SPEED_MPS) {
+    return null;
+  }
+  return Math.round(value) % 360;
+};
+
+/// The driver's stored heading if it is fresh enough to route with, else null.
+export const usableHeading = (driver, now = Date.now()) => {
+  const heading = driver?.locationHeading;
+  const at = driver?.locationHeadingAt ? new Date(driver.locationHeadingAt).getTime() : NaN;
+  if (heading === null || heading === undefined || !Number.isFinite(Number(heading)) || !Number.isFinite(at)) return null;
+  if (now - at > HEADING_MAX_AGE_MS) return null;
+  return Math.round(Number(heading)) % 360;
+};
+
 /// How far each driver is from the pickup, keyed by driver id:
 /// `{ distanceMeters, durationMinutes, source: 'road' | 'straight' }`.
 /// Uses the driver's live GPS position. One router call for all drivers;
@@ -52,7 +79,8 @@ export const resolvePickupLegs = async (ride, drivers = [], { resolveRoad = reso
   const pickup = ride?.pickupLocation?.coordinates;
   const origins = drivers.map((driver) => driver?.location?.coordinates || null);
 
-  const road = await resolveRoad({ origins, destination: pickup }).catch(() => null);
+  const headings = drivers.map((driver) => usableHeading(driver));
+  const road = await resolveRoad({ origins, headings, destination: pickup }).catch(() => null);
 
   drivers.forEach((driver, index) => {
     const key = String(driver?._id || '');
@@ -105,7 +133,12 @@ export const assessAcceptDistance = async ({
     return { tooFar: true, distanceMeters: Math.round(straight), source: 'straight', limitMeters };
   }
 
-  const road = await resolveRoad({ origins: [from], destination: pickup, timeoutMs: 1500 }).catch(() => null);
+  const road = await resolveRoad({
+    origins: [from],
+    headings: [usableHeading(driver)],
+    destination: pickup,
+    timeoutMs: 1500,
+  }).catch(() => null);
   const leg = road?.[0];
   if (leg && Number.isFinite(leg.distanceMeters)) {
     return { tooFar: leg.distanceMeters > limitMeters, distanceMeters: leg.distanceMeters, source: 'road', limitMeters };
