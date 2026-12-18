@@ -101,6 +101,8 @@ export const adminService = {
   getRideIncentiveSettings: () => api.get('/admin/ride-incentives/settings'),
   updateRideIncentiveSettings: (data) => api.put('/admin/ride-incentives/settings', data),
   getRideIncentivePayouts: (limit = 30) => api.get('/admin/ride-incentives/payouts', { params: { limit } }),
+  getNewRiderOfferSettings: () => api.get('/admin/new-rider-offer/settings'),
+  updateNewRiderOfferSettings: (data) => api.put('/admin/new-rider-offer/settings', data),
   reverseRideIncentivePayout: (payoutId, reason) => api.post(`/admin/ride-incentives/payouts/${payoutId}/reverse`, { reason }),
   reverseRecentDriverIncentives: (driverId, days, reason) => api.post(`/admin/ride-incentives/drivers/${driverId}/reverse-recent`, { days, reason }),
   clearDriverIncentiveStrikes: (driverId) => api.post(`/admin/ride-incentives/drivers/${driverId}/clear-strikes`),

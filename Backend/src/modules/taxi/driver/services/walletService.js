@@ -14,6 +14,7 @@ import {
   normalizeIncentiveSettings,
   withdrawableBalance,
 } from '../../rideIncentives/services/incentiveRules.js';
+import { newRiderOfferTopUp } from '../../rideIncentives/services/newRiderOfferRules.js';
 
 const normalizeAmount = (value, fieldName = 'amount') => {
   const amount = Number(value);
@@ -52,7 +53,8 @@ export const estimateRideCommission = async (ride) => {
   // apply the same defaults here or the offer and the payment could disagree.
   const snapshot = ride.pricingSnapshot || {};
   return computeCommissionAmount({
-    fare: ride.fare || 0,
+    // On a new-customer offer ride, commission is on the normal fare (see settlement).
+    fare: ride.newRiderOffer?.applied ? (ride.newRiderOffer.normalFare || 0) : (ride.fare || 0),
     type: Number(snapshot.admin_commission_type_from_driver ?? 1),
     value: Number(snapshot.admin_commission_from_driver ?? 0),
   });
@@ -208,17 +210,20 @@ export const getHeldIncentive = async (driverId, now = new Date()) => {
   const since = incentiveHoldStart(holdDays, now);
   if (!since) return { amount: 0, holdDays: 0 };
 
-  const [row] = await RideIncentivePayout.aggregate([
-    {
-      $match: {
-        driverId: new mongoose.Types.ObjectId(String(driverId)),
-        status: 'paid',
-        paidAt: { $gte: since },
-      },
-    },
-    { $group: { _id: null, total: { $sum: '$amount' } } },
+  const driverObjectId = new mongoose.Types.ObjectId(String(driverId));
+  const [[row], [offerRow]] = await Promise.all([
+    RideIncentivePayout.aggregate([
+      { $match: { driverId: driverObjectId, status: 'paid', paidAt: { $gte: since } } },
+      { $group: { _id: null, total: { $sum: '$amount' } } },
+    ]),
+    // New-customer offer top-ups are company money too, held the same way.
+    WalletTransaction.aggregate([
+      { $match: { driverId: driverObjectId, 'metadata.source': 'new_rider_offer', createdAt: { $gte: since } } },
+      { $group: { _id: null, total: { $sum: '$amount' } } },
+    ]),
   ]);
-  return { amount: Math.round((Number(row?.total) || 0) * 100) / 100, holdDays };
+  const total = (Number(row?.total) || 0) + (Number(offerRow?.total) || 0);
+  return { amount: Math.round(total * 100) / 100, holdDays };
 };
 
 export const serializeDriverWallet = async (driver) => {
@@ -455,14 +460,31 @@ export const settleCompletedRideWallet = async ({ rideId }) => {
 
   try {
     const fare = normalizeAmount(ride.fare || 0, 'fare');
+
+    // New-customer offer: the rider paid the offer price (`fare`), and the
+    // driver is paid as on a normal ride. OHO credits the gap, and commission
+    // is taken on the normal fare. Withheld only on a ride the app reported as
+    // using a fake-GPS app.
+    const offer = ride.newRiderOffer?.applied ? ride.newRiderOffer : null;
+    let offerTopUp = 0;
+    if (offer) {
+      if (ride.mockLocationSeenAt) {
+        ride.newRiderOffer.topUpWithheldReason = 'fake GPS app was used on this ride';
+      } else {
+        offerTopUp = newRiderOfferTopUp({ normalFare: offer.normalFare, price: offer.price });
+      }
+      ride.newRiderOffer.topUp = offerTopUp;
+    }
+    const payableFare = Math.round((fare + offerTopUp) * 100) / 100;
+
     const commissionConfig = await resolveCommissionConfigForRide(ride);
     const commissionAmount = computeCommissionAmount({
-      fare,
+      fare: payableFare,
       type: commissionConfig.type,
       value: commissionConfig.value,
     });
     const paymentMethod = normalizePaymentMethod(ride.paymentMethod);
-    const driverEarnings = Math.max(Math.round((fare - commissionAmount) * 100) / 100, 0);
+    const driverEarnings = Math.max(Math.round((payableFare - commissionAmount) * 100) / 100, 0);
 
     ride.paymentMethod = paymentMethod;
     ride.commissionAmount = commissionAmount;
@@ -504,6 +526,27 @@ export const settleCompletedRideWallet = async ({ rideId }) => {
     // A single net figure balanced correctly but left no trace of either leg.
     let earningResult = null;
     let commissionResult = null;
+    let offerResult = null;
+
+    // The offer top-up, first so the commission never pushes the wallet down
+    // before it lands. Its own check, by source: other 'adjustment' rows (the
+    // ride incentive) share the type.
+    if (offerTopUp > 0
+      && !(await WalletTransaction.exists({ rideId: ride._id, 'metadata.source': 'new_rider_offer' }))) {
+      offerResult = await applyDriverWalletAdjustment({
+        driverId: ride.driverId,
+        rideId: ride._id,
+        amount: offerTopUp,
+        type: 'adjustment',
+        description: `OHO top-up for new-customer offer ride (rider paid Rs ${Number(offer.price).toFixed(0)})`,
+        metadata: {
+          ...sharedMetadata,
+          source: 'new_rider_offer',
+          offerPrice: Number(offer.price),
+          normalFare: Number(offer.normalFare),
+        },
+      });
+    }
 
     if (paymentMethod === 'cash') {
       // The driver already holds the cash fare in hand; only the commission
@@ -534,11 +577,11 @@ export const settleCompletedRideWallet = async ({ rideId }) => {
     }
 
     // Nothing moved (a free ride, or zero commission on cash): the ride stays settled.
-    if (!earningResult && !commissionResult) {
+    if (!earningResult && !commissionResult && !offerResult) {
       return null;
     }
 
-    const latestResult = commissionResult || earningResult;
+    const latestResult = commissionResult || earningResult || offerResult;
     return {
       driver: latestResult.driver,
       wallet: latestResult.wallet,

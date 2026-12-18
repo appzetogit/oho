@@ -9,6 +9,11 @@ import {
   reverseRecentDriverIncentives,
   updateIncentiveSettings,
 } from '../services/incentiveService.js';
+import {
+  getNewRiderOfferAdminView,
+  getRiderOfferStatus,
+  updateNewRiderOfferSettings,
+} from '../services/newRiderOfferService.js';
 
 /**
  * Admin controls for the company's per-ride top-up for drivers.
@@ -51,6 +56,20 @@ rideIncentivesRouter.post('/admin/ride-incentives/drivers/:driverId/reverse-rece
       reason: req.body?.reason,
     }),
   });
+}));
+
+// New-customer offer: the first few rides on a phone number at a fixed price.
+rideIncentivesRouter.get('/admin/new-rider-offer/settings', admin, asyncHandler(async (_req, res) => {
+  res.json({ success: true, data: await getNewRiderOfferAdminView() });
+}));
+
+rideIncentivesRouter.put('/admin/new-rider-offer/settings', admin, asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await updateNewRiderOfferSettings(req.body || {}, req.auth?.sub) });
+}));
+
+// For the rider app: is the offer on for me, at what price, how many rides left.
+rideIncentivesRouter.get('/users/new-rider-offer', authenticate(['user']), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await getRiderOfferStatus(req.auth?.sub) });
 }));
 
 // Pardon a driver: their strikes stop counting and any suspension lifts.

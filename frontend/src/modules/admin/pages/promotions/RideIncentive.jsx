@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BadgeIndianRupee, ChevronRight, Loader2, Save } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { adminService } from '../../services/adminService';
+import NewRiderOfferCard from './NewRiderOfferCard';
 
 /**
  * Company ride incentive: the company adds money to the driver's wallet for each
@@ -172,6 +173,8 @@ const RideIncentive = () => {
 
   return (
     <div className="space-y-6 p-6 lg:p-8">
+      <NewRiderOfferCard />
+
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="mb-1 flex items-center gap-1.5 text-xs text-gray-500">

@@ -10,6 +10,7 @@ import { User } from '../../user/models/User.js';
 import { PaymentIdentity } from '../../services/models/PaymentIdentity.js';
 import { RideIncentivePayout } from '../models/RideIncentivePayout.js';
 import { RideIncentiveSettings } from '../models/RideIncentiveSettings.js';
+import { newRiderOfferTopUp } from './newRiderOfferRules.js';
 import {
   decideIncentive,
   fakeRideReason,
@@ -225,10 +226,18 @@ export const estimateRideIncentives = async (ride, driverIds = []) => {
 export const estimateOfferEarnings = async (ride, driverIds = []) => {
   const earnings = new Map();
   const incentives = await estimateRideIncentives(ride, driverIds);
-  if (incentives.size === 0) return earnings;
+
+  // A new-customer offer ride shows `fare` as the low price the rider pays.
+  // The top-up that makes it a normal-paying ride goes into companyIncentive,
+  // which the card already shows as "added by OHO on top of the fare".
+  const offer = ride?.newRiderOffer?.applied ? ride.newRiderOffer : null;
+  const offerTopUp = offer ? newRiderOfferTopUp({ normalFare: offer.normalFare, price: offer.price }) : 0;
+  if (incentives.size === 0 && offerTopUp <= 0) return earnings;
 
   const estimatedCommission = await estimateRideCommission(ride);
-  for (const [driverId, companyIncentive] of incentives) {
+  const ids = offerTopUp > 0 ? driverIds.map(String) : [...incentives.keys()];
+  for (const driverId of ids) {
+    const companyIncentive = Math.round(((incentives.get(driverId) || 0) + offerTopUp) * 100) / 100;
     earnings.set(driverId, { companyIncentive, estimatedCommission });
   }
   return earnings;

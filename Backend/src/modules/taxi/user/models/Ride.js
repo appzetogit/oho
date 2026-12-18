@@ -615,6 +615,24 @@ const rideSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // New-customer offer (rideIncentives/services/newRiderOfferService.js): the
+    // rider pays `price`, the driver is paid as for `normalFare`, and OHO
+    // credits the gap (`topUp`) to the driver's wallet at settlement.
+    newRiderOffer: {
+      type: new mongoose.Schema(
+        {
+          applied: { type: Boolean, default: false },
+          price: { type: Number, default: 0 },
+          normalFare: { type: Number, default: 0 },
+          rideNumber: { type: Number, default: 0 },
+          ridesPerCustomer: { type: Number, default: 0 },
+          topUp: { type: Number, default: 0 },
+          topUpWithheldReason: { type: String, default: '' },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     promo: {
       code: {
         type: String,

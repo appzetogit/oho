@@ -25,6 +25,7 @@ import { getBidRideSettings, resolveTransportDispatchConfig } from './transportS
 import { assessAcceptDistance } from './pickupDistance.js';
 import { notifyRideLifecycle } from './rideNotificationService.js';
 import { resolveServerCheckedFare } from './fareGuardService.js';
+import { resolveNewRiderOffer } from '../rideIncentives/services/newRiderOfferService.js';
 import {
   computeWaitingCharge,
   correctCompletedTripFare,
@@ -1127,6 +1128,18 @@ export const createRideRecord = async ({
     throw new ApiError(400, 'Promo codes cannot be combined with subscription rides');
   }
 
+  // New-customer offer: the first few rides on a phone number cost a fixed low
+  // price. The driver is still paid the normal fare (settleCompletedRideWallet).
+  const newRiderOffer = await resolveNewRiderOffer({
+    userId,
+    normalFare: safeFare,
+    vehicleTypeId: primaryVehicleTypeId ? String(primaryVehicleTypeId) : '',
+    serviceType: normalizedServiceType,
+    negotiation: pricingNegotiationMode,
+    hasPromo: Boolean(promoCode),
+    hasSubscription: isSubscriptionCovered,
+  });
+
   if (!promoCode) {
     const ride = await Ride.create({
       userId,
@@ -1139,8 +1152,9 @@ export const createRideRecord = async ({
       pickupAddress: normalizeAddress(pickupAddress),
       dropLocation: toPoint(dropCoords, 'drop'),
       dropAddress: normalizeAddress(dropAddress),
-      fare: effectiveStartingFare,
+      fare: newRiderOffer ? newRiderOffer.price : effectiveStartingFare,
       baseFare: safeFare,
+      newRiderOffer: newRiderOffer ? { ...newRiderOffer, applied: true } : undefined,
       bookingMode: effectiveBookingMode,
       pricingNegotiationMode,
       biddingStatus: pricingNegotiationMode === 'driver_bid' ? 'open' : 'none',
@@ -1320,6 +1334,15 @@ export const serializeRideRealtime = (ride) => ({
   liveStatus: ride.liveStatus,
   fare: ride.fare,
   baseFare: Number(ride.baseFare || ride.fare || 0),
+  // Rider pays `price` (already in `fare`); the driver is paid as for `normalFare`.
+  newRiderOffer: ride.newRiderOffer?.applied
+    ? {
+        price: Number(ride.newRiderOffer.price || 0),
+        normalFare: Number(ride.newRiderOffer.normalFare || 0),
+        rideNumber: Number(ride.newRiderOffer.rideNumber || 0),
+        ridesPerCustomer: Number(ride.newRiderOffer.ridesPerCustomer || 0),
+      }
+    : null,
   bookingMode: ride.bookingMode || 'normal',
   pricingNegotiationMode: ride.pricingNegotiationMode || 'none',
   biddingStatus: ride.biddingStatus || 'none',
@@ -1963,8 +1986,24 @@ export const updateRideLifecycle = async ({
       const rule = ride.pricingSnapshot?.setPriceId
         ? await SetPrice.findById(ride.pricingSnapshot.setPriceId).lean()
         : null;
-      const correction = correctCompletedTripFare({ ride, rule });
-      if (correction) {
+      // On a new-customer offer ride the rider's price is fixed; a long trip
+      // raises the normal fare the driver is paid on instead.
+      const offer = ride.newRiderOffer?.applied ? ride.newRiderOffer : null;
+      const correction = correctCompletedTripFare({
+        ride: offer ? { ...ride.toObject(), fare: offer.normalFare } : ride,
+        rule,
+      });
+      if (correction && offer) {
+        ride.fareAdjustment = {
+          originalFare: offer.normalFare,
+          bookedDistanceMeters: ride.estimatedDistanceMeters,
+          trackedDistanceMeters: ride.tripDistanceMeters,
+          billedDistanceMeters: correction.billedDistanceMeters,
+          reason: 'trip_longer_than_booked',
+          adjustedAt: new Date(),
+        };
+        ride.newRiderOffer.normalFare = correction.fare;
+      } else if (correction) {
         ride.fareAdjustment = {
           originalFare: ride.fare,
           bookedDistanceMeters: ride.estimatedDistanceMeters,
