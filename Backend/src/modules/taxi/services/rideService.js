@@ -378,6 +378,10 @@ const normalizeParcelPayload = (parcel = {}) => ({
   senderMobile: String(parcel.senderMobile || '').trim(),
   receiverName: String(parcel.receiverName || '').trim(),
   receiverMobile: String(parcel.receiverMobile || '').trim(),
+  photos: (Array.isArray(parcel.photos) ? parcel.photos : []).map((url) => String(url || '').trim()).filter(Boolean).slice(0, 2),
+  instructions: String(parcel.instructions || '').trim().slice(0, 500),
+  pickupProof: { url: String(parcel.pickupProof?.url || ''), at: parcel.pickupProof?.at || null },
+  deliveryProof: { url: String(parcel.deliveryProof?.url || ''), at: parcel.deliveryProof?.at || null },
 });
 
 const normalizeIntercityPayload = (intercity = {}) => ({

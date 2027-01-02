@@ -8,6 +8,7 @@ import {
   AdminBannerImage,
   AdminRiderCoins,
   AdminRideIncentive,
+  AdminAppUpdates,
   AdminAppVersionSettings,
   AdminBidRideSettings,
   AdminBlockedFleetDrivers,
@@ -273,6 +274,7 @@ const adminRoutes = (
       <Route path="promotions/banner-image/create" element={<AdminBannerImage />} />
       <Route path="promotions/rider-coins" element={<AdminRiderCoins />} />
       <Route path="promotions/ride-incentive" element={<AdminRideIncentive />} />
+      <Route path="promotions/updates" element={<AdminAppUpdates />} />
       <Route path="settings/app/app-version" element={<AdminAppVersionSettings />} />
 
       <Route path="management/admins" element={<AdminAdmins />} />

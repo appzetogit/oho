@@ -90,6 +90,24 @@ const deliverySchema = new mongoose.Schema(
       trim: true,
     },
     parcel: {
+      photos: {
+        type: [String],
+        default: [],
+      },
+      instructions: {
+        type: String,
+        default: '',
+        trim: true,
+      },
+      // Photos the driver takes at pickup and at hand-over.
+      pickupProof: {
+        url: { type: String, default: '' },
+        at: { type: Date, default: null },
+      },
+      deliveryProof: {
+        url: { type: String, default: '' },
+        at: { type: Date, default: null },
+      },
       category: {
         type: String,
         default: '',

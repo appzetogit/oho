@@ -1,9 +1,14 @@
+import mongoose from 'mongoose';
 import { ApiError } from '../../../../utils/ApiError.js';
 import { normalizePoint } from '../../../../utils/geo.js';
 import { GoodsType } from '../../admin/models/GoodsType.js';
 import { Vehicle } from '../../admin/models/Vehicle.js';
 import { startDispatchFlow } from '../../services/dispatchService.js';
+import { haversineMeters } from '../../services/fareGuardRules.js';
+import { resolveRoute } from '../../services/routingService.js';
 import { Delivery } from '../models/Delivery.js';
+import { Ride } from '../models/Ride.js';
+import { maxParcelWeightKg, parcelFare, parcelWeightProblem } from './parcelRules.js';
 import {
   createRideRecord,
   ensureRideParticipantAccess,
@@ -79,66 +84,65 @@ const ensureDeliveryVehicleAllowed = async ({ vehicleTypeId, parcel }) => {
   }
 };
 
-const roundCurrency = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+const ROUTE_BUDGET_MS = 3500;
 
-const toRadians = (value) => (Number(value) * Math.PI) / 180;
-
-const calculateDistanceKm = (fromCoords = [], toCoords = []) => {
-  if (!Array.isArray(fromCoords) || !Array.isArray(toCoords) || fromCoords.length < 2 || toCoords.length < 2) {
-    return 0;
-  }
-
-  const [fromLng, fromLat] = fromCoords.map(Number);
-  const [toLng, toLat] = toCoords.map(Number);
-  if (![fromLng, fromLat, toLng, toLat].every(Number.isFinite)) {
-    return 0;
-  }
-
-  const earthRadiusKm = 6371;
-  const dLat = toRadians(toLat - fromLat);
-  const dLng = toRadians(toLng - fromLng);
-  const lat1 = toRadians(fromLat);
-  const lat2 = toRadians(toLat);
-
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.sin(dLng / 2) * Math.sin(dLng / 2) * Math.cos(lat1) * Math.cos(lat2);
-
-  return earthRadiusKm * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+/**
+ * Road distance, like rides. The straight line is only used when the router
+ * doesn't answer. Routes are cached, so a quote and its booking agree.
+ */
+const resolveParcelDistanceMeters = async (pickupCoords, dropCoords) => {
+  let timer;
+  const route = await Promise.race([
+    resolveRoute({
+      origin: `${pickupCoords[1]},${pickupCoords[0]}`,
+      destination: `${dropCoords[1]},${dropCoords[0]}`,
+      provider: 'osrm',
+    }),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), ROUTE_BUDGET_MS); }),
+  ]).catch(() => null).finally(() => clearTimeout(timer));
+  return Math.max(Number(route?.distanceMeters) || 0, haversineMeters(pickupCoords, dropCoords) || 0);
 };
 
-const computeDeliveryFareBreakdown = ({ vehicle = {}, pickupCoords = [], dropCoords = [] }) => {
-  const pricing = vehicle?.delivery_distance_pricing || {};
-  const enabled = Boolean(
-    pricing?.enabled ||
-    Number(pricing?.base_price || 0) > 0 ||
-    Number(pricing?.distance_price || 0) > 0
-  );
+const loadParcelVehicle = async (vehicleTypeId) => {
+  const vehicle = mongoose.Types.ObjectId.isValid(String(vehicleTypeId || ''))
+    ? await Vehicle.findById(vehicleTypeId)
+      .select('name icon_types active status transport_type delivery_distance_pricing service_tax max_parcel_weight_kg')
+      .lean()
+    : null;
+  if (!vehicle) throw new ApiError(400, 'Choose a delivery vehicle');
+  return vehicle;
+};
 
-  if (!enabled) {
-    return {
-      total: 0,
-      subtotal: 0,
-      serviceTaxPercentage: Math.max(0, Number(vehicle?.service_tax || 0)),
-      serviceTaxAmount: 0,
-    };
-  }
+/**
+ * Parcel vehicles are their own vehicle types, but drivers are registered on
+ * the ride ones (Bike, Auto). Without the matching ride types here no driver
+ * would ever be offered a parcel.
+ */
+const parcelDispatchVehicleTypeIds = async (vehicle) => {
+  const sameKind = await Vehicle.find({
+    active: true,
+    icon_types: vehicle.icon_types,
+    transport_type: { $in: ['taxi', 'both'] },
+  }).select('_id').lean();
+  return [vehicle._id, ...sameKind.map((item) => item._id)].map(String);
+};
 
-  const distanceKm = Math.max(0, calculateDistanceKm(pickupCoords, dropCoords));
-  const basePrice = Math.max(0, Number(pricing?.base_price || 0));
-  const baseDistance = Math.max(0, Number(pricing?.base_distance ?? pricing?.free_distance ?? 0));
-  const distancePrice = Math.max(0, Number(pricing?.distance_price || 0));
-  const extraDistanceKm = Math.max(distanceKm - baseDistance, 0);
-  const distanceCharge = extraDistanceKm * distancePrice;
-  const subtotal = basePrice + distanceCharge;
-  const serviceTaxPercentage = Math.max(0, Number(vehicle?.service_tax || 0));
-  const serviceTaxAmount = (subtotal * serviceTaxPercentage) / 100;
+/** The price the booking will charge, for the app to show first. */
+export const quoteDelivery = async ({ vehicleTypeId, pickup, drop, parcel }) => {
+  const pickupCoords = normalizePoint(pickup, 'pickup');
+  const dropCoords = normalizePoint(drop, 'drop');
+  const vehicle = await loadParcelVehicle(vehicleTypeId);
+  await ensureDeliveryVehicleAllowed({ vehicleTypeId, parcel });
+  const weightProblem = parcelWeightProblem(vehicle, parcel?.weight);
+  if (weightProblem) throw new ApiError(400, weightProblem);
 
+  const fare = parcelFare(vehicle, (await resolveParcelDistanceMeters(pickupCoords, dropCoords)) / 1000);
+  if (!(fare.total > 0)) throw new ApiError(400, `No parcel price is set for ${vehicle.name} yet`);
   return {
-    total: roundCurrency(subtotal + serviceTaxAmount),
-    subtotal: roundCurrency(subtotal),
-    serviceTaxPercentage: roundCurrency(serviceTaxPercentage),
-    serviceTaxAmount: roundCurrency(serviceTaxAmount),
+    vehicleTypeId: String(vehicle._id),
+    vehicleName: vehicle.name,
+    maxWeightKg: maxParcelWeightKg(vehicle),
+    ...fare,
   };
 };
 
@@ -163,7 +167,6 @@ export const createDeliveryRecord = async ({
   dropAddress,
   fare,
   vehicleTypeId,
-  vehicleTypeIds,
   vehicleIconType,
   vehicleIconUrl,
   paymentMethod,
@@ -172,11 +175,14 @@ export const createDeliveryRecord = async ({
   await ensureDeliveryVehicleAllowed({ vehicleTypeId, parcel });
   const pickupCoords = normalizePoint(pickup, 'pickup');
   const dropCoords = normalizePoint(drop, 'drop');
-  const vehicle = vehicleTypeId
-    ? await Vehicle.findById(vehicleTypeId).select('delivery_distance_pricing service_tax').lean()
-    : null;
-  const fareBreakdown = computeDeliveryFareBreakdown({ vehicle, pickupCoords, dropCoords });
-  const resolvedFare = fareBreakdown.total > 0 ? fareBreakdown.total : Number(fare || 0);
+  const vehicle = await loadParcelVehicle(vehicleTypeId);
+  const weightProblem = parcelWeightProblem(vehicle, parcel?.weight);
+  if (weightProblem) throw new ApiError(400, weightProblem);
+
+  const distanceMeters = await resolveParcelDistanceMeters(pickupCoords, dropCoords);
+  const { total } = parcelFare(vehicle, distanceMeters / 1000);
+  const resolvedFare = total > 0 ? total : Number(fare || 0);
+  if (!(resolvedFare > 0)) throw new ApiError(400, `No parcel price is set for ${vehicle.name} yet`);
 
   const ride = await createRideRecord({
     userId,
@@ -185,14 +191,16 @@ export const createDeliveryRecord = async ({
     pickupAddress,
     dropAddress,
     fare: resolvedFare,
+    estimatedDistanceMeters: Math.round(distanceMeters),
     vehicleTypeId,
-    vehicleTypeIds,
-    vehicleIconType,
+    vehicleTypeIds: await parcelDispatchVehicleTypeIds(vehicle),
+    vehicleIconType: vehicleIconType || vehicle.icon_types,
     vehicleIconUrl,
     paymentMethod,
     transport_type: 'delivery',
     serviceType: 'parcel',
-    parcel,
+    // Proof photos are only ever taken by the driver.
+    parcel: { ...parcel, pickupProof: undefined, deliveryProof: undefined },
   });
 
   await startDispatchFlow(ride);
@@ -236,4 +244,31 @@ export const listDeliveriesForIdentity = async ({ role, entityId, limit }) => {
       type: 'parcel',
       serviceType: 'parcel',
     }));
+};
+
+const PROOF_FIELDS = { pickup: 'pickupProof', delivery: 'deliveryProof' };
+
+/**
+ * The driver's photo of the parcel at pickup or hand-over. The driver app will
+ * not start or finish a parcel trip until the matching photo is saved here.
+ */
+export const saveParcelProof = async ({ rideId, driverId, stage, imageUrl }) => {
+  const field = PROOF_FIELDS[String(stage || '').trim().toLowerCase()];
+  if (!field) throw new ApiError(400, 'stage must be "pickup" or "delivery"');
+  const url = String(imageUrl || '').trim();
+  if (!/^(https?:\/\/|\/uploads\/)\S+$/i.test(url)) throw new ApiError(400, 'imageUrl must be an uploaded photo');
+  if (!mongoose.Types.ObjectId.isValid(String(rideId))) throw new ApiError(400, 'Invalid ride id');
+
+  const proof = { url, at: new Date() };
+  const ride = await Ride.findOneAndUpdate(
+    { _id: rideId, driverId, serviceType: 'parcel', status: { $in: ['accepted', 'ongoing'] } },
+    { $set: { [`parcel.${field}`]: proof } },
+    { returnDocument: 'after' },
+  ).select('parcel deliveryId').lean();
+  if (!ride) throw new ApiError(404, 'Active parcel not found');
+  // The apps read the parcel from the delivery record when there is one.
+  if (ride.deliveryId) {
+    await Delivery.updateOne({ _id: ride.deliveryId }, { $set: { [`parcel.${field}`]: proof } });
+  }
+  return { pickupProof: ride.parcel?.pickupProof || null, deliveryProof: ride.parcel?.deliveryProof || null };
 };

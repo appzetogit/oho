@@ -1,7 +1,21 @@
-import { createDeliveryRecord, getActiveDeliveryForIdentity, getDeliveryById, listDeliveriesForIdentity } from '../services/deliveryService.js';
+import { createDeliveryRecord, getActiveDeliveryForIdentity, getDeliveryById, listDeliveriesForIdentity, quoteDelivery, saveParcelProof } from '../services/deliveryService.js';
+
+export const getDeliveryQuote = async (req, res) => {
+  const { vehicleTypeId, pickup, drop, parcel } = req.body || {};
+  res.json({ success: true, data: await quoteDelivery({ vehicleTypeId, pickup, drop, parcel }) });
+};
+
+export const uploadParcelProof = async (req, res) => {
+  const { stage, imageUrl } = req.body || {};
+  // `results` and not `data`: the driver app reads this envelope.
+  res.json({
+    success: true,
+    results: await saveParcelProof({ rideId: req.params.rideId, driverId: req.auth.sub, stage, imageUrl }),
+  });
+};
 
 export const createDelivery = async (req, res) => {
-  const { pickup, drop, pickupAddress, dropAddress, fare, vehicleTypeId, vehicleTypeIds, vehicleIconType, vehicleIconUrl, paymentMethod, parcel } = req.body;
+  const { pickup, drop, pickupAddress, dropAddress, fare, vehicleTypeId, vehicleIconType, vehicleIconUrl, paymentMethod, parcel } = req.body;
 
   const delivery = await createDeliveryRecord({
     userId: req.auth.sub,
@@ -11,7 +25,6 @@ export const createDelivery = async (req, res) => {
     dropAddress,
     fare,
     vehicleTypeId,
-    vehicleTypeIds,
     vehicleIconType,
     vehicleIconUrl,
     paymentMethod,

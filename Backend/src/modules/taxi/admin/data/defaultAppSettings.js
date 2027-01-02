@@ -8,6 +8,7 @@ export const createDefaultAppSettings = () => ({
   ride_voice: createDefaultRideVoiceSettings(),
   wallet_setting: {
     minimum_wallet_amount_for_transfer: '100',
+    driver_minimum_balance_after_withdrawal: '50',
     driver_wallet_minimum_amount_to_get_an_order: '100',
     owner_wallet_minimum_amount_to_get_an_order: '100',
     minimum_amount_added_to_wallet: '500',

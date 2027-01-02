@@ -846,6 +846,7 @@ const AdminLayout = () => {
               { label: 'Banner Image', path: '/admin/promotions/banner-image', permission: 'promotions.view' },
               { label: 'Rider Coins', path: '/admin/promotions/rider-coins', permission: 'promotions.view' },
               { label: 'Ride Incentive', path: '/admin/promotions/ride-incentive', permission: 'promotions.view' },
+              { label: 'Updates & Notices', path: '/admin/promotions/updates', permission: 'promotions.view' },
             ],
           },
           {

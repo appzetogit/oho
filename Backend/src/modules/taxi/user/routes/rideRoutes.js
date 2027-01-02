@@ -26,6 +26,7 @@ import {
   verifyRazorpayRideCompletion,
   verifyRazorpayRideTip,
 } from '../controllers/rideController.js';
+import { uploadParcelProof } from '../controllers/deliveryController.js';
 
 export const rideRouter = Router();
 
@@ -40,6 +41,7 @@ rideRouter.patch('/:rideId/bids/ceiling', authenticate(['user']), asyncHandler(u
 rideRouter.patch('/:rideId/bids/enable', authenticate(['user']), asyncHandler(enableRideFareIncreaseController));
 rideRouter.post('/:rideId/bids/:bidId/accept', authenticate(['user']), asyncHandler(acceptRideBid));
 rideRouter.get('/:rideId', authenticate(['user', 'driver']), asyncHandler(getRideById));
+rideRouter.post('/:rideId/parcel-proof', authenticate(['driver']), asyncHandler(uploadParcelProof));
 rideRouter.patch('/:rideId/status', authenticate(['driver']), asyncHandler(updateRideStatus));
 rideRouter.post('/:rideId/complete-payment/razorpay/order', authenticate(['user']), paymentOrderRateLimit, asyncHandler(createRazorpayRideCompletionOrder));
 rideRouter.post('/:rideId/complete-payment/razorpay/verify', authenticate(['user']), asyncHandler(verifyRazorpayRideCompletion));

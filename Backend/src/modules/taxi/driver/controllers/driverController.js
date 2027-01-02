@@ -42,6 +42,7 @@ import {
 } from "../services/authService.js";
 import { cancelRideByDriver, emitToDriver } from "../../services/dispatchService.js";
 import { creditDriverWalletForRazorpayPayment } from "../../services/walletTopupReconcileService.js";
+import { withdrawalProblem } from "../services/withdrawalRules.js";
 import { CancellationReason } from "../../admin/models/CancellationReason.js";
 import { notifyLateAvailableDriver } from "../../services/dispatchService.js";
 import { forwardNativeLocationToRide } from "../../services/nativeRideLocationService.js";
@@ -6293,19 +6294,26 @@ export const createDriverWithdrawalRequest = async (req, res) => {
     throw new ApiError(400, `amount must be at least ${minimumTransferAmount}`);
   }
 
-  if (amount > Number(wallet.balance || 0)) {
-    throw new ApiError(400, "Withdrawal amount cannot exceed current balance");
-  }
+  // Money stays in the balance until the admin approves, so requests already
+  // waiting count too: otherwise two requests could empty the wallet.
+  const [waiting] = await WithdrawalRequest.aggregate([
+    { $match: { driver_id: driver._id, status: 'pending' } },
+    { $group: { _id: null, total: { $sum: '$amount' } } },
+  ]);
 
-  // Recent ride incentives are held for a couple of days so a fake ride found
-  // later can still be taken back before the money leaves the platform.
-  if (amount > Number(wallet.withdrawableBalance ?? wallet.balance ?? 0)) {
-    throw new ApiError(
-      400,
-      `₹${Number(wallet.heldIncentiveAmount || 0).toFixed(0)} of your balance is recent ride incentive, `
-        + `which can be withdrawn ${Number(wallet.incentiveHoldDays || 0)} days after it was paid. `
-        + `You can withdraw up to ₹${Number(wallet.withdrawableBalance || 0).toFixed(0)} now.`,
-    );
+  // A driver always keeps a minimum balance (admin wallet setting), and recent
+  // ride incentives are held so a fake ride found later can be taken back.
+  const problem = withdrawalProblem({
+    amount,
+    balance: wallet.balance,
+    heldAmount: wallet.heldIncentiveAmount,
+    holdDays: wallet.incentiveHoldDays,
+    minimumBalance: wallet.minimumBalanceAfterWithdrawal,
+    minimumAmount: minimumTransferAmount,
+    pendingAmount: waiting?.total,
+  });
+  if (problem) {
+    throw new ApiError(400, problem);
   }
 
   const pendingRequest = await WithdrawalRequest.findOne({

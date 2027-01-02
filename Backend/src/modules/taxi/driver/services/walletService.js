@@ -12,9 +12,9 @@ import { RideIncentiveSettings } from '../../rideIncentives/models/RideIncentive
 import {
   incentiveHoldStart,
   normalizeIncentiveSettings,
-  withdrawableBalance,
 } from '../../rideIncentives/services/incentiveRules.js';
 import { newRiderOfferTopUp } from '../../rideIncentives/services/newRiderOfferRules.js';
+import { DEFAULT_MINIMUM_BALANCE_AFTER_WITHDRAWAL, maxWithdrawalAmount } from './withdrawalRules.js';
 
 const normalizeAmount = (value, fieldName = 'amount') => {
   const amount = Number(value);
@@ -165,6 +165,12 @@ const resolveWalletRules = async () => {
     cashLimit: Math.abs(Math.min(minimumBalanceForOrders, 0)),
     minimumTopUpAmount: toNonNegativeNumber(walletSettings.minimum_amount_added_to_wallet, 0),
     minimumTransferAmount: toNonNegativeNumber(walletSettings.minimum_wallet_amount_for_transfer, 0),
+    minimumBalanceAfterWithdrawal: String(walletSettings.driver_minimum_balance_after_withdrawal ?? '').trim() === ''
+      ? DEFAULT_MINIMUM_BALANCE_AFTER_WITHDRAWAL
+      : toNonNegativeNumber(
+        walletSettings.driver_minimum_balance_after_withdrawal,
+        DEFAULT_MINIMUM_BALANCE_AFTER_WITHDRAWAL,
+      ),
     isWalletEnabled: isEnabledSetting(walletSettings.show_wallet_feature_for_driver, true),
     isTransferEnabled: isEnabledSetting(walletSettings.enable_wallet_transfer_driver, true),
   };
@@ -236,7 +242,12 @@ export const serializeDriverWallet = async (driver) => {
     balance: wallet.balance,
     heldIncentiveAmount: held.amount,
     incentiveHoldDays: held.holdDays,
-    withdrawableBalance: withdrawableBalance(wallet.balance, held.amount),
+    minimumBalanceAfterWithdrawal: wallet.rules.minimumBalanceAfterWithdrawal,
+    withdrawableBalance: maxWithdrawalAmount({
+      balance: wallet.balance,
+      heldAmount: held.amount,
+      minimumBalance: wallet.rules.minimumBalanceAfterWithdrawal,
+    }),
     cashLimit: wallet.cashLimit,
     minimumBalanceForOrders: wallet.minimumBalanceForOrders,
     availableForOrders: wallet.availableForOrders,

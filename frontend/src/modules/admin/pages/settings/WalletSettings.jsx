@@ -35,6 +35,13 @@ const AMOUNT_FIELDS = [
     placeholder: '100',
   },
   {
+    name: 'driver_minimum_balance_after_withdrawal',
+    label: 'Driver must keep after withdrawing',
+    help: 'A withdrawal that would leave less than this in the wallet is refused. Set 0 to allow withdrawing everything.',
+    placeholder: '50',
+    defaultValue: '50',
+  },
+  {
     name: 'owner_wallet_minimum_amount_to_get_an_order',
     label: 'Owner minimum balance to get orders',
     help: 'Kept here for owner wallet rules.',
@@ -216,7 +223,7 @@ const WalletSettings = () => {
             </div>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {AMOUNT_FIELDS.map((field) => (
-                <AmountField key={field.name} field={field} value={settings[field.name]} onChange={handleChange} />
+                <AmountField key={field.name} field={field} value={settings[field.name] ?? field.defaultValue} onChange={handleChange} />
               ))}
             </div>
           </div>

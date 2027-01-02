@@ -48,6 +48,9 @@ export const env = {
   mongoDbName: process.env.MONGODB_DB_NAME || 'appzeto_taxi',
   jwtSecret: resolvedJwtSecret,
   jwtExpiresIn: resolvedJwtExpiresIn,
+  // Riders and drivers stay signed in this long. The apps have no way to renew
+  // a login, so with the 7-day default everyone was signed out every week.
+  jwtAppExpiresIn: readEnv('JWT_APP_EXPIRES_IN') || '180d',
   corsOrigin: process.env.CORS_ORIGIN || process.env.FRONTEND_URL || '*',
   publicFrontendUrl:
     process.env.PUBLIC_FRONTEND_URL ||

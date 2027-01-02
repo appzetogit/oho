@@ -5,6 +5,7 @@ export const createDefaultBusinessSettings = () => ({
     contact_phone_1: '0000000000',
     contact_phone_2: '0000000000',
     contact_booking_number: '9999999999',
+    support_email: 'ohoridesupport@gmail.com',
     footer_1: '2024 © Appzeto.',
     footer_2: 'Design & Develop by Appzeto',
     default_lat: '22.7196',

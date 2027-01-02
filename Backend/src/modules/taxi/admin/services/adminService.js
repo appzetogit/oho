@@ -65,6 +65,7 @@ import {
   emitToDriver,
   notifyUserAccountDeleted,
 } from '../../services/dispatchService.js';
+import { maxParcelWeightKg } from '../../user/services/parcelRules.js';
 import { buildRentalTrackingSnapshot, listActiveRentalTrackingBookings } from '../../services/rentalTrackingService.js';
 import { sendEmail } from '../../services/mailService.js';
 import { getActivePaymentGateway, normalizePaymentSettingsPayload } from '../../services/paymentGatewayService.js';
@@ -623,6 +624,7 @@ const normalizeDriverServiceCategories = (value, fallback = 'taxi') => {
 const normalizeDeliveryCategory = (value = '') => {
   const normalized = String(value || '').trim().toLowerCase();
   if (normalized === 'trucks') return 'trucks';
+  if (normalized === 'auto') return 'auto';
   if (normalized === '2wheeler' || normalized === '2_wheeler' || normalized === 'two_wheeler') return '2wheeler';
   if (normalized === 'movers' || normalized === 'packers_movers' || normalized === 'packers-and-movers') return 'movers';
   return '';
@@ -6659,7 +6661,7 @@ export const listVehicleTypes = async (queryParams = {}) => {
       : { $in: [normalizedTransportType, 'both'] };
   }
   const items = await Vehicle.find(query)
-    .select('name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active createdAt updatedAt')
+    .select('name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active max_parcel_weight_kg createdAt updatedAt')
     .sort({ createdAt: -1 })
     .lean();
   const results = items.map((item) => ({
@@ -6671,6 +6673,7 @@ export const listVehicleTypes = async (queryParams = {}) => {
     delivery_category: item.delivery_category || '',
     delivery_distance_pricing: normalizeDeliveryDistancePricing(item.delivery_distance_pricing),
     service_tax: normalizeDeliveryServiceTax(item.service_tax),
+    max_parcel_weight_kg: maxParcelWeightKg(item),
   }));
 
   return {
@@ -6780,7 +6783,7 @@ export const listPublicVehicleCatalog = async () => {
   }
 
   const items = await Vehicle.find()
-    .select('name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active')
+    .select('name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active max_parcel_weight_kg')
     .sort({ createdAt: -1 })
     .lean();
 
@@ -6797,6 +6800,7 @@ export const listPublicVehicleCatalog = async () => {
     delivery_category: item.delivery_category || '',
     delivery_distance_pricing: normalizeDeliveryDistancePricing(item.delivery_distance_pricing),
     service_tax: normalizeDeliveryServiceTax(item.service_tax),
+    max_parcel_weight_kg: maxParcelWeightKg(item),
     ...normalizeVehicleCommissionConfig(item),
     capacity: Number(item.capacity || 0),
     image: item.image || '',
@@ -6896,6 +6900,7 @@ export const createVehicleType = async (payload) => {
     service_tax: ['delivery', 'both'].includes(transportType)
       ? normalizeDeliveryServiceTax(payload.service_tax)
       : 0,
+    max_parcel_weight_kg: Math.max(0, Number(payload.max_parcel_weight_kg || 0) || 0),
     admin_commission_type_from_driver: Number(payload.admin_commission_type_from_driver ?? 1),
     admin_commission_from_driver: Number(payload.admin_commission_from_driver ?? 0),
     admin_commission_type_for_owner: Number(payload.admin_commission_type_for_owner ?? 1),
@@ -6974,6 +6979,9 @@ export const updateVehicleType = async (id, payload) => {
     vehicle.delivery_distance_pricing = ['delivery', 'both'].includes(vehicle.transport_type)
       ? normalizeDeliveryDistancePricing(payload.delivery_distance_pricing, vehicle.delivery_distance_pricing)
       : normalizeDeliveryDistancePricing();
+  }
+  if (payload.max_parcel_weight_kg !== undefined) {
+    vehicle.max_parcel_weight_kg = Math.max(0, Number(payload.max_parcel_weight_kg || 0) || 0);
   }
   if (payload.service_tax !== undefined || payload.transport_type !== undefined) {
     vehicle.service_tax = ['delivery', 'both'].includes(vehicle.transport_type)
@@ -11348,6 +11356,7 @@ const generalBusinessSettingsProjection = {
   general: {
     app_name: '$general.app_name',
     contact_phone_1: '$general.contact_phone_1',
+    support_email: '$general.support_email',
     contact_phone_2: '$general.contact_phone_2',
     contact_booking_number: '$general.contact_booking_number',
     footer_1: '$general.footer_1',
@@ -11393,6 +11402,13 @@ const getProjectedSettingsSection = async (Model, defaultFactory, key) => {
   return settings[key] || {};
 };
 
+// Shown in Help & Support of both apps (through /users/bootstrap). Settings
+// saved before this field existed fall back to the default address.
+const withSupportEmail = (general = {}) => ({
+  ...general,
+  support_email: String(general?.support_email || '').trim() || createDefaultBusinessSettings().general.support_email,
+});
+
 export const getGeneralSettings = async (category) => {
   const appKey = appSettingsCategoryMap[category];
   if (appKey === 'ride_voice') {
@@ -11416,7 +11432,7 @@ export const getGeneralSettings = async (category) => {
   const businessKey = businessSettingsCategoryMap[category] || category;
   if (businessKey === 'general') {
     return {
-      settings: await getGeneralBusinessSettingsSection(),
+      settings: withSupportEmail(await getGeneralBusinessSettingsSection()),
     };
   }
 

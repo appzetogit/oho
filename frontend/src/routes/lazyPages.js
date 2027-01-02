@@ -29,6 +29,7 @@ export const ServicesPage = lazy(() => import('../modules/shared/pages/ServicesP
 export const BlogPage = lazy(() => import('../modules/shared/pages/BlogPage'));
 export const LinksPage = lazy(() => import('../modules/shared/pages/LinksPage'));
 export const CareersPage = lazy(() => import('../modules/shared/pages/CareersPage'));
+export const TrackTripPage = lazy(() => import('../modules/shared/pages/TrackTripPage'));
 export const PhonePeStatusPage = lazy(() => import('../modules/shared/pages/PhonePeStatusPage'));
 export const RazorpayStatusPage = lazy(() => import('../modules/shared/pages/RazorpayStatusPage'));
 export const RazorpayLaunchPage = lazy(() => import('../modules/shared/pages/RazorpayLaunchPage'));
@@ -173,6 +174,7 @@ export const AdminSendNotification = lazy(() => import('../modules/admin/pages/p
 export const AdminBannerImage = lazy(() => import('../modules/admin/pages/promotions/BannerImage'));
 export const AdminRiderCoins = lazy(() => import('../modules/admin/pages/promotions/RiderCoins'));
 export const AdminRideIncentive = lazy(() => import('../modules/admin/pages/promotions/RideIncentive'));
+export const AdminAppUpdates = lazy(() => import('../modules/admin/pages/promotions/AppUpdates'));
 export const AdminAppVersionSettings = lazy(() => import('../modules/admin/pages/settings/AppVersionSettings'));
 export const AdminServiceLocation = lazy(() => import('../modules/admin/pages/price-management/ServiceLocation'));
 export const AdminServiceStores = lazy(() => import('../modules/admin/pages/price-management/ServiceStores'));

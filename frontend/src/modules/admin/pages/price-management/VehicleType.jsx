@@ -179,6 +179,7 @@ const buildVehicleFormData = (selectedVehicle = {}) => ({
   delivery_category: String(selectedVehicle.delivery_category || ''),
   delivery_distance_pricing: normalizeDeliveryDistancePricing(selectedVehicle.delivery_distance_pricing),
   service_tax: String(selectedVehicle.service_tax ?? 0),
+  max_parcel_weight_kg: String(selectedVehicle.max_parcel_weight_kg || ''),
   admin_commission_type_from_driver: String(selectedVehicle.admin_commission_type_from_driver ?? 1),
   admin_commission_from_driver: String(selectedVehicle.admin_commission_from_driver ?? 0),
   admin_commission_type_for_owner: String(selectedVehicle.admin_commission_type_for_owner ?? 1),
@@ -228,6 +229,7 @@ const defaultFormData = {
     distance_price: '',
   },
   service_tax: '0',
+  max_parcel_weight_kg: '',
   admin_commission_type_from_driver: '1',
   admin_commission_from_driver: '0',
   admin_commission_type_for_owner: '1',
@@ -613,6 +615,7 @@ const VehicleType = ({ mode: propMode }) => {
               time_price: 0,
             },
         service_tax: showsDeliveryCategorySelector ? Number(formData.service_tax || 0) : 0,
+        max_parcel_weight_kg: showsDeliveryCategorySelector ? Number(formData.max_parcel_weight_kg || 0) : 0,
         admin_commission_type_from_driver: Number(formData.admin_commission_type_from_driver || 1),
         admin_commission_from_driver: Number(formData.admin_commission_from_driver || 0),
         admin_commission_type_for_owner: Number(formData.admin_commission_type_for_owner || 1),
@@ -1045,6 +1048,21 @@ const VehicleType = ({ mode: propMode }) => {
                   />
                   <p className="mt-2 text-[11px] font-medium text-slate-400">
                     Added on top of the delivery fare shown to the user.
+                  </p>
+                </div>
+
+                <div>
+                  <label className={labelClass}>Heaviest Parcel (KG)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={formData.max_parcel_weight_kg}
+                    onChange={(e) => updateForm('max_parcel_weight_kg', clampNonNegativeInput(e.target.value))}
+                    className={inputClass}
+                    placeholder="20"
+                  />
+                  <p className="mt-2 text-[11px] font-medium text-slate-400">
+                    Heavier parcels are refused. Empty means 20 kg for a bike and no limit for other vehicles.
                   </p>
                 </div>
 

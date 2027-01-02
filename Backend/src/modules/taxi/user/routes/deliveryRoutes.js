@@ -4,6 +4,7 @@ import { authenticate } from '../../middlewares/authMiddleware.js';
 import {
   createDelivery,
   getDelivery,
+  getDeliveryQuote,
   getMyActiveDelivery,
   listMyDeliveries,
 } from '../controllers/deliveryController.js';
@@ -12,5 +13,6 @@ export const deliveryRouter = Router();
 
 deliveryRouter.post('/', authenticate(['user']), asyncHandler(createDelivery));
 deliveryRouter.get('/', authenticate(['user']), asyncHandler(listMyDeliveries));
+deliveryRouter.post('/quote', authenticate(['user']), asyncHandler(getDeliveryQuote));
 deliveryRouter.get('/active/me', authenticate(['user', 'driver']), asyncHandler(getMyActiveDelivery));
 deliveryRouter.get('/:deliveryId', authenticate(['user', 'driver']), asyncHandler(getDelivery));

@@ -27,6 +27,7 @@ const DELIVERY_CATEGORY_TYPES = [
   '',
   'trucks',
   '2wheeler',
+  'auto',
   'movers',
 ];
 
@@ -103,6 +104,12 @@ const vehicleSchema = new mongoose.Schema(
       enum: DELIVERY_CATEGORY_TYPES,
       default: '',
       trim: true,
+    },
+    // Heaviest parcel this vehicle takes. 0 = not set (see maxParcelWeightKg).
+    max_parcel_weight_kg: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     delivery_distance_pricing: {
       enabled: {
